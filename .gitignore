@@ -1,0 +1,7 @@
+bazel-*
+/bench/third_party
+/bench/box2d_bench
+/out
+*.mp4
+*.ppm
+*.gif

@@ -1,0 +1,3 @@
+# Root package for plumb.
+# Verified physics core: //core:plumb_core
+# Optimized O3 binary:   //cli:plumb

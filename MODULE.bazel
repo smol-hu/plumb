@@ -1,0 +1,12 @@
+"""plumb: A formally verified, deterministic 2D fixed-point physics engine in Anthropic Rattle."""
+
+module(
+    name = "plumb",
+    version = "0.1.0",
+)
+
+bazel_dep(name = "rattle")
+local_path_override(
+    module_name = "rattle",
+    path = "../rattle/rattle",
+)
