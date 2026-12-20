@@ -4,6 +4,10 @@
 
 Built for rollback netcode, headless simulation and replay verification. The whole CLI (engine, benchmark, JSONL pipe, software renderer) is one static x86-64 Linux binary of about 394 kB.
 
+<p align="center">
+  <img src="docs/plumb_demo.gif" width="460" alt="plumb v0.1: 20-row standing OBB pyramid (600 ticks) and 5,000-body funnel cascade" />
+</p>
+
 > Rattle is a research preview released on 2026-12-17. Everything below that says "proved" means "accepted by the Rattle/AnTT toolchain", and rests on [its trusted base](https://github.com/anthropics/rattle/blob/main/rattle/docs/THREAT_MODEL.md). `plumb` is v0.1 and has not been used in a shipped game.
 
 ## What is proved, and what is not
@@ -60,6 +64,10 @@ How a step works now: gravity is applied to velocities; contacts are found where
 | `mixed_5000` (5,000 boxes + circles) | 3015.9 µs/step | 3084.9 µs/step | **4082.4 µs/step** | 1.35× slower |
 | `mixed_10000` (10,000 boxes + circles) | 7769.5 µs/step | 7949.7 µs/step | **10160.5 µs/step** | 1.31× slower |
 
+<p align="center">
+  <img src="docs/plumb_vs_box2d.png" width="540" alt="plumb v0.1 verification summary and Box2D v3 benchmark comparison" />
+</p>
+
 Best of 7 runs each, single thread, 300 steps, `dt = 1/64 s`, on an Intel(R) Core(TM) i5-10400F CPU @ 2.90GHz under WSL2, Linux 6.18.58.1-microsoft-standard-WSL2. Reproduce with `./bench/run_bench.sh` (see [`bench/README.md`](bench/README.md)). Run-to-run variation on this machine is around 10%.
 
 The scenes are the same, the work per step is not:
@@ -79,6 +87,20 @@ Box2D is a complete production engine and it is faster. What `plumb` offers inst
 On determinism: **Box2D v3.1+ is itself deterministic across platforms** (a tested, first-class feature) and has its own snapshot system for rollback. `plumb`'s difference is not "deterministic vs. not".
 
 ## Quick start
+
+### Try the prebuilt static binary (x86-64 Linux / WSL2, AVX2)
+
+```bash
+curl -sSfL https://github.com/smol-hu/plumb/releases/latest/download/plumb-linux-x86_64 -o plumb
+chmod +x plumb
+./plumb stack-test 20 600
+./plumb verify-replay 2000 300
+./plumb bench
+```
+
+> Prebuilt binaries are provided for convenience. To verify the proofs yourself from source, build with Rattle below.
+
+### Build and verify from source
 
 Requires x86-64 Linux (x86-64-v3 / AVX2), Bazelisk (`bazel`), and a bootstrapped [Rattle](https://github.com/anthropics/rattle) checkout at `../rattle/rattle` (see `MODULE.bazel`).
 
