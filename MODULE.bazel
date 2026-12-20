@@ -1,4 +1,4 @@
-"""plumb: A formally verified, deterministic 2D fixed-point physics engine in Anthropic Rattle."""
+"""plumb: a deterministic 2D fixed-point rigid-body physics engine written in Rattle."""
 
 module(
     name = "plumb",

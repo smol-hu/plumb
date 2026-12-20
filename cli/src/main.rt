@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! CLI benchmark, rollback-netcode replay verifier, headless JSONL RL pipe,
-//! and 60fps PPM renderer wrapping the formally verified `plumb_core` engine.
+//! and 60fps PPM renderer around the `plumb_core` engine.
 
 #![dialect(Rust)]
 

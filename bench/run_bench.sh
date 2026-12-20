@@ -1,24 +1,46 @@
 #!/usr/bin/env bash
+# Run the four benchmark scenes in Box2D v3 and in plumb, RUNS times each, and print the best
+# (lowest) us/step per scene. Usage: ./bench/run_bench.sh [RUNS]   (default 7)
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
+RUNS="${1:-7}"
 
 if [ ! -x "./bench/box2d_bench" ]; then
-  echo "Error: ./bench/box2d_bench not found or not executable." >&2
+  echo "Error: ./bench/box2d_bench not found. Build it with ./bench/build_box2d.sh" >&2
   exit 1
 fi
-
 if [ ! -x "./bazel-bin/cli/plumb" ]; then
   echo "Error: ./bazel-bin/cli/plumb not found. Build it first with: bazel build //cli:plumb" >&2
   exit 1
 fi
 
-echo "=== 1. Box2D v3 (C17, gcc -O3 -march=native, 4 substeps, CCD on, dt=1/64s, 300 steps) ==="
-./bench/box2d_bench
-echo ""
-echo "=== 2. plumb (Rattle -O3 whole-program, 4 velocity iterations, no CCD, dt=1/64s, 300 steps) ==="
-./bazel-bin/cli/plumb bench
-echo ""
-echo "=== 3. Snapshot/restore rollback test ==="
+# best <label> <command...>: run RUNS times, keep the lowest us/step for each scene.
+best() {
+  local label="$1"; shift
+  for _ in $(seq "$RUNS"); do "$@"; done \
+    | awk -v label="$label" -F'|' '
+        / us\/step / {
+          scene = $2; gsub(/ /, "", scene);
+          us = $6; sub(/ us\/step.*/, "", us); gsub(/ /, "", us); us += 0;
+          if (!(scene in min) || us < min[scene]) min[scene] = us;
+          if (!(scene in seen)) { seen[scene] = 1; order[++n] = scene }
+        }
+        END { for (i = 1; i <= n; i++) printf "%-28s | %-12s | %9.1f us/step (best of runs)\n", label, order[i], min[order[i]] }'
+}
+
+echo "host: $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2 | sed 's/^ //'), $(uname -sr)"
+echo "runs per engine: $RUNS, single thread, dt = 1/64 s, 300 steps per run"
+echo
+echo "=== 1. Box2D v3 (gcc -O3 -march=native): 4 substeps, warm starting, relax, CCD on ==="
+best "box2d_v3 (default, CCD on)" ./bench/box2d_bench
+echo
+echo "=== 2. Box2D v3, continuous collision off (closest configuration to plumb) ==="
+best "box2d_v3 (CCD off)" env PLUMB_BENCH_NO_CCD=1 ./bench/box2d_bench
+echo
+echo "=== 3. plumb (Rattle -O3 whole-program): 4 solver passes + 4 relax passes, warm starting, no CCD ==="
+best "plumb" ./bazel-bin/cli/plumb bench
+echo
+echo "=== 4. Snapshot/restore rollback test ==="
 ./bazel-bin/cli/plumb verify-replay 2000 300
