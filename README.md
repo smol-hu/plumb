@@ -9,7 +9,7 @@
 Built for rollback netcode, headless simulation and replay verification. The whole CLI (engine, benchmark, JSONL pipe, software renderer) is one static x86-64 Linux binary of about 415 kB.
 
 <p align="center">
-  <img src="docs/plumb_demo.gif" width="460" alt="plumb: 20-row standing OBB pyramid (600 ticks) and 5,000-body funnel cascade" />
+  <img src="docs/plumb_demo.gif" width="460" alt="plumb v0.2: 20-row standing OBB pyramid (600 ticks) and 5,000-body funnel cascade" />
 </p>
 
 > Rattle is a research preview released on 2026-12-17. Everything below that says "proved" means "accepted by the Rattle/AnTT toolchain", and rests on [its trusted base](https://github.com/anthropics/rattle/blob/main/rattle/docs/THREAT_MODEL.md). `plumb` is v0.2 and has not been used in a shipped game.
@@ -23,7 +23,7 @@ The build is the proof: `bazel build //cli:plumb` fails unless every proof oblig
 - **No integer overflow, no division by zero, no out-of-range shift or cast, no out-of-bounds index, no panic.** Rattle inserts no run-time checks for these; each one is a proof obligation.
 - **Termination.** Every loop has a decreasing measure, so `World::step` always returns.
 - **No undefined behavior in the whole executable**, with 0 axioms, 0 `unsafe`, 0 `unproved` modules and no foreign code.
-- **Value ranges.** 42 `ghost` invariants on `Body`, `BodyCache`, `VelState`, `Contact` and `World` bound every stored quantity: a body's centre stays inside the arena, speeds stay under `MAX_VEL`, angles stay in `[0, 65536)`, and so on. They cost 0 bytes at run time.
+- **Value ranges.** 48 `ghost` invariants on `Body`, `BodyCache`, `VelState`, `Contact` and `World` bound every stored quantity: a body's centre stays inside the arena, speeds stay under `MAX_VEL`, angles stay in `[0, 65536)`, and so on. They cost 0 bytes at run time.
 - **Snapshot/restore round trip.** `World::snapshot_restore_roundtrip` is proved to leave the persistent state exactly as it was: tick, bodies, contacts (with the warm-start impulses they carry), gravity and iteration count. `snapshot` and `restore` each have an exact contract. Planting a bug in either (for example, not restoring the contacts) makes the build fail.
 - **Linear momentum (new in v0.2).** Bodies store integer momentum, and every contact impulse moves exactly the same integer from one body to the other. Proved: the contact solver keeps the total linear momentum of the bodies exactly, and so does a whole `World::step`, when sleeping is off, there is no gravity on that axis, and no body touched a wall or a static body in that tick. Exact statements and limits: [`V0.2_NOTES.md`](V0.2_NOTES.md).
 - **Sleep state is part of the snapshot theorem (new in v0.2).** The round trip above covers each body's momentum, quiet counter and asleep flag, and the world's sleeping switch.
@@ -73,10 +73,8 @@ How a step works now: gravity is applied to velocities; contacts are found where
 | `mixed_10000` (10,000 boxes + circles) | 7900.5 µs/step | 7438.7 µs/step | **12190.4 µs/step** | 1.54× slower |
 
 <p align="center">
-  <img src="docs/plumb_vs_box2d.png" width="540" alt="plumb v0.1 verification summary and Box2D v3 benchmark comparison" />
+  <img src="docs/plumb_vs_box2d.png" width="540" alt="plumb v0.2 verification summary and Box2D v3 benchmark comparison" />
 </p>
-
-*The card above shows the v0.1 build. The numbers below are for v0.2.*
 
 Best of 5 runs each (`./bench/run_bench.sh 5`), single thread, 300 steps, `dt = 1/64 s`, on an Intel(R) Core(TM) i5-10400F CPU @ 2.90GHz under WSL2, Linux 6.18.58.1-microsoft-standard-WSL2. Reproduce with `./bench/run_bench.sh` (see [`bench/README.md`](bench/README.md)). Run-to-run variation on this machine is around 10%. v0.2 is about 10-15% slower than v0.1 here: that is the cost of storing momentum.
 
