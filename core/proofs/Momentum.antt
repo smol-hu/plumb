@@ -4,10 +4,12 @@
 -- How the totals of `specs/Lib.antt` change when one body of the solver state is replaced.
 
 from Prim.Native.Nat use suc, zero, ℕ
-from RattleGenerated.Prelude use Bool, List, Some, [], false, pos, refl, ℤ, ◌+ℤ◌, ◌∷◌, ◌≡◌, ◌≢◌
-from Rattle.core.specs.Lemmas.Unsafe.Elements use at_set_other
-from Rattle.plumb_core.specs use DynamicAt, Isolated, Kept, ends, masses, total_px, total_py
-from Rattle.plumb_core.types use Contact, VelState
+from RattleGenerated.Prelude use
+    Bool, List, Some, [], false, length, pos, refl, take, ℤ, ◌++◌, ◌+ℤ◌, ◌+◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≢◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_set_other, take_next, written_next
+from Rattle.plumb_core.specs use
+    DynamicAt, Isolated, Kept, body_xs, body_ys, ends, masses, sum, total_px, total_py, vel_xs, vel_ys
+from Rattle.plumb_core.types use Body, Contact, VelState
 from RattleIntegers.Proofs.Integer use integers
 from native.List use get_elem?, set
 from std.Path use ap, subst, sym, ◌∙◌
@@ -139,3 +141,161 @@ kept-trans cs0 vs0 cs1 vs1 cs2 vs2 first second =
       let a = first.2 isolated in
       let b = second.2 still in
       (b.0 ∙ a.0, b.1 ∙ a.1) )
+
+-- The whole step. The world keeps the momentum in `Body` and the solver in `VelState`; the
+-- lemmas below are what the copying loops need.
+
+-- The total of the solver state is the sum of its list of momenta.
+pub total_px-sum : (vs : List VelState) → total_px vs ≡ sum (vel_xs vs)
+total_px-sum [] = refl
+total_px-sum (v ∷ rest) = ap (λ t. v.px +ℤ t) (total_px-sum rest)
+
+pub total_py-sum : (vs : List VelState) → total_py vs ≡ sum (vel_ys vs)
+total_py-sum [] = refl
+total_py-sum (v ∷ rest) = ap (λ t. v.py +ℤ t) (total_py-sum rest)
+
+pub body_xs-snoc : (bs : List Body) (b : Body) → body_xs (bs ++ [ b ]) ≡ body_xs bs ++ [ b.px ]
+body_xs-snoc [] b = refl
+body_xs-snoc (x ∷ rest) b = ap (λ r. x.px ∷ r) (body_xs-snoc rest b)
+
+pub body_ys-snoc : (bs : List Body) (b : Body) → body_ys (bs ++ [ b ]) ≡ body_ys bs ++ [ b.py ]
+body_ys-snoc [] b = refl
+body_ys-snoc (x ∷ rest) b = ap (λ r. x.py ∷ r) (body_ys-snoc rest b)
+
+pub vel_xs-snoc : (vs : List VelState) (v : VelState) → vel_xs (vs ++ [ v ]) ≡ vel_xs vs ++ [ v.px ]
+vel_xs-snoc [] v = refl
+vel_xs-snoc (x ∷ rest) v = ap (λ r. x.px ∷ r) (vel_xs-snoc rest v)
+
+pub vel_ys-snoc : (vs : List VelState) (v : VelState) → vel_ys (vs ++ [ v ]) ≡ vel_ys vs ++ [ v.py ]
+vel_ys-snoc [] v = refl
+vel_ys-snoc (x ∷ rest) v = ap (λ r. x.py ∷ r) (vel_ys-snoc rest v)
+
+-- Replacing a body by one with the same momentum leaves the list of momenta alone.
+pub body_xs-set : (bs : List Body) (i : ℕ) (old new : Body)
+    → get_elem? bs i ≡ Some old → new.px ≡ old.px → body_xs (set bs i new) ≡ body_xs bs
+body_xs-set [] _ _ _ found _ = absurd (grind only found)
+body_xs-set (x ∷ rest) zero old new found same = grind (found, same)
+body_xs-set (x ∷ rest) (suc i) old new found same = ap (λ r. x.px ∷ r) (body_xs-set rest i old new found same)
+
+pub body_ys-set : (bs : List Body) (i : ℕ) (old new : Body)
+    → get_elem? bs i ≡ Some old → new.py ≡ old.py → body_ys (set bs i new) ≡ body_ys bs
+body_ys-set [] _ _ _ found _ = absurd (grind only found)
+body_ys-set (x ∷ rest) zero old new found same = grind (found, same)
+body_ys-set (x ∷ rest) (suc i) old new found same = ap (λ r. x.py ∷ r) (body_ys-set rest i old new found same)
+
+-- Loading the solver: body `i` and solver entry `i` are both written, with the same momentum.
+pub loaded-step-x : (vs : List VelState) (bs : List Body) (i : ℕ) (v : VelState) (b : Body)
+    → i < length vs → i < length bs
+    → vel_xs (take i vs) ≡ body_xs (take i bs) → v.px ≡ b.px
+    → vel_xs (take (i + 1) (set vs i v)) ≡ body_xs (take (i + 1) (set bs i b))
+loaded-step-x vs bs i v b in_vs in_bs before same =
+  rw (written_next vs i v in_vs, written_next bs i b in_bs, vel_xs-snoc (take i vs) v,
+      body_xs-snoc (take i bs) b, before, same) refl
+
+pub loaded-step-y : (vs : List VelState) (bs : List Body) (i : ℕ) (v : VelState) (b : Body)
+    → i < length vs → i < length bs
+    → vel_ys (take i vs) ≡ body_ys (take i bs) → v.py ≡ b.py
+    → vel_ys (take (i + 1) (set vs i v)) ≡ body_ys (take (i + 1) (set bs i b))
+loaded-step-y vs bs i v b in_vs in_bs before same =
+  rw (written_next vs i v in_vs, written_next bs i b in_bs, vel_ys-snoc (take i vs) v,
+      body_ys-snoc (take i bs) b, before, same) refl
+
+-- Storing the result: body `i` is written with the momentum of solver entry `i`.
+pub stored-step-x : (bs : List Body) (vs : List VelState) (i : ℕ) (b : Body) (v : VelState)
+    → i < length bs → get_elem? vs i ≡ Some v
+    → body_xs (take i bs) ≡ vel_xs (take i vs) → b.px ≡ v.px
+    → body_xs (take (i + 1) (set bs i b)) ≡ vel_xs (take (i + 1) vs)
+stored-step-x bs vs i b v in_bs found before same =
+  rw (written_next bs i b in_bs, take_next vs i found, body_xs-snoc (take i bs) b,
+      vel_xs-snoc (take i vs) v, before, same) refl
+
+pub stored-step-y : (bs : List Body) (vs : List VelState) (i : ℕ) (b : Body) (v : VelState)
+    → i < length bs → get_elem? vs i ≡ Some v
+    → body_ys (take i bs) ≡ vel_ys (take i vs) → b.py ≡ v.py
+    → body_ys (take (i + 1) (set bs i b)) ≡ vel_ys (take (i + 1) vs)
+stored-step-y bs vs i b v in_bs found before same =
+  rw (written_next bs i b in_bs, take_next vs i found, body_ys-snoc (take i bs) b,
+      vel_ys-snoc (take i vs) v, before, same) refl
+
+-- `Kept`, read backwards: if the contacts are isolated at the end, they were at the start
+-- (same ends, same masses), so the totals are the same.
+pub kept-back : (cs0 : List Contact) (vs0 : List VelState) (cs : List Contact) (vs : List VelState)
+    → Kept cs0 vs0 cs vs → Isolated (ends cs) (masses vs)
+    → Isolated (ends cs0) (masses vs0) × (total_px vs ≡ total_px vs0) × (total_py vs ≡ total_py vs0)
+kept-back cs0 vs0 cs vs kept isolated =
+  let before : Isolated (ends cs0) (masses vs0) =
+        subst (λ ms. Isolated (ends cs0) ms) kept.0
+          (subst (λ es. Isolated es (masses vs)) kept.1 isolated) in
+  (before, (kept.2 before).0, (kept.2 before).1)
+
+-- The whole step, as a chain over the lists the phases hand to each other. The names follow
+-- `World::step`: integrate (b0 → b1, loading v1), warm start (va → vb), solve (vc → vd),
+-- relax (ve → vf), store (bm), contain (bn → bo). The `≡` hypotheses say that each phase
+-- starts from what the one before left.
+pub step-momentum :
+    (ba b0 b1 : List Body) (v1 : List VelState)
+    (ca : List Contact) (va vb : List VelState)
+    (cb cc : List Contact) (vc vd : List VelState)
+    (cd ce : List Contact) (ve vf : List VelState)
+    (vg : List VelState) (bm bn bo bz : List Body)
+    (cz : List Contact) (vz : List VelState)
+    → b0 ≡ ba
+    → vel_xs v1 ≡ body_xs b1 → vel_ys v1 ≡ body_ys b1
+    → va ≡ v1 → Kept ca va ca vb
+    → cb ≡ ca → vc ≡ vb → Kept cb vc cc vd
+    → cd ≡ cc → ve ≡ vd → Kept cd ve ce vf
+    → vg ≡ vf → body_xs bm ≡ vel_xs vg → body_ys bm ≡ vel_ys vg
+    → bn ≡ bm → body_xs bo ≡ body_xs bn → body_ys bo ≡ body_ys bn
+    → bz ≡ bo → cz ≡ ce → vz ≡ vf
+    → Isolated (ends cz) (masses vz)
+    → (body_xs b1 ≡ body_xs b0 → sum (body_xs bz) ≡ sum (body_xs ba))
+      × (body_ys b1 ≡ body_ys b0 → sum (body_ys bz) ≡ sum (body_ys ba))
+step-momentum ba b0 b1 v1 ca va vb cb cc vc vd cd ce ve vf vg bm bn bo bz cz vz
+    start loaded_x loaded_y to_warm warm to_solve_c to_solve_v solve to_relax_c to_relax_v relax
+    to_store stored_x stored_y to_contain kept_x kept_y to_end_b to_end_c to_end_v isolated =
+  let iso3 : Isolated (ends ce) (masses vf) =
+        subst (λ c. Isolated (ends c) (masses vf)) to_end_c
+          (subst (λ v. Isolated (ends cz) (masses v)) to_end_v isolated) in
+  let back3 = kept-back cd ve ce vf relax iso3 in
+  let iso2 : Isolated (ends cc) (masses vd) =
+        subst (λ c. Isolated (ends c) (masses vd)) to_relax_c
+          (subst (λ v. Isolated (ends cd) (masses v)) to_relax_v back3.0) in
+  let back2 = kept-back cb vc cc vd solve iso2 in
+  let iso1 : Isolated (ends ca) (masses vb) =
+        subst (λ c. Isolated (ends c) (masses vb)) to_solve_c
+          (subst (λ v. Isolated (ends cb) (masses v)) to_solve_v back2.0) in
+  let back1 = kept-back ca va ca vb warm iso1 in
+  ( λ still.
+      ap (λ b. sum (body_xs b)) to_end_b
+        ∙ ap sum kept_x
+        ∙ ap (λ b. sum (body_xs b)) to_contain
+        ∙ ap sum stored_x
+        ∙ ap (λ v. sum (vel_xs v)) to_store
+        ∙ sym (total_px-sum vf)
+        ∙ back3.1
+        ∙ ap total_px to_relax_v
+        ∙ back2.1
+        ∙ ap total_px to_solve_v
+        ∙ back1.1
+        ∙ ap total_px to_warm
+        ∙ total_px-sum v1
+        ∙ ap sum loaded_x
+        ∙ ap sum still
+        ∙ ap (λ b. sum (body_xs b)) start
+  , λ still.
+      ap (λ b. sum (body_ys b)) to_end_b
+        ∙ ap sum kept_y
+        ∙ ap (λ b. sum (body_ys b)) to_contain
+        ∙ ap sum stored_y
+        ∙ ap (λ v. sum (vel_ys v)) to_store
+        ∙ sym (total_py-sum vf)
+        ∙ back3.2
+        ∙ ap total_py to_relax_v
+        ∙ back2.2
+        ∙ ap total_py to_solve_v
+        ∙ back1.2
+        ∙ ap total_py to_warm
+        ∙ total_py-sum v1
+        ∙ ap sum loaded_y
+        ∙ ap sum still
+        ∙ ap (λ b. sum (body_ys b)) start )

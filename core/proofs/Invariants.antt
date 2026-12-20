@@ -18,7 +18,8 @@ from Rattle.plumb_core.crate.given use
     step_prefix_sum-given, step_scatter_grid-given, step_solve_velocity-given,
     step_sleep_scan-given, step_update_sleep-given, step_warm_start-given,
     all_at_rest-given, count_asleep-given
-from Rattle.plumb_core.specs use GRID_CELLS, Kept
+from Rattle.plumb_core.specs use GRID_CELLS, Kept, body_xs, body_ys, vel_xs, vel_ys
+from native.List use take
 
 abbrev pub isqrt_u64 {𝓁} : isqrt_u64-given {𝓁, _}
 isqrt_u64 = record {
@@ -113,7 +114,11 @@ step_integrate_phase = record {
   loop-i = λ now.
     (length now.bodies.old ≡ now.n)
     × (length now.cache.old ≡ length now.args.cache.old)
-    × (length now.vel_buf.old ≡ length now.args.vel_buf.old);
+    × (length now.vel_buf.old ≡ length now.args.vel_buf.old)
+    × (vel_xs (take now.i now.vel_buf.old) ≡ body_xs (take now.i now.bodies.old))
+    × (vel_ys (take now.i now.vel_buf.old) ≡ body_ys (take now.i now.bodies.old))
+    × (now.gx ≡ pos 0 → body_xs now.bodies.old ≡ body_xs now.args.bodies.old)
+    × (now.gy ≡ pos 0 → body_ys now.bodies.old ≡ body_ys now.args.bodies.old);
   loop-i-measure = λ now. now.n - now.i;
 }
 
@@ -200,13 +205,19 @@ step_solve_velocity = record {
 
 abbrev pub step_move_bodies {𝓁} : step_move_bodies-given {𝓁, _}
 step_move_bodies = record {
-  loop-i = λ now. length now.bodies.old ≡ now.n;
+  loop-i = λ now.
+    (length now.bodies.old ≡ now.n)
+    × (body_xs (take now.i now.bodies.old) ≡ vel_xs (take now.i now.vel_buf.now))
+    × (body_ys (take now.i now.bodies.old) ≡ vel_ys (take now.i now.vel_buf.now));
   loop-i-measure = λ now. now.n - now.i;
 }
 
 abbrev pub step_contain_all {𝓁} : step_contain_all-given {𝓁, _}
 step_contain_all = record {
-  loop-i = λ now. length now.bodies.old ≡ now.n;
+  loop-i = λ now.
+    (length now.bodies.old ≡ now.n)
+    × (body_xs now.bodies.old ≡ body_xs now.args.bodies.old)
+    × (body_ys now.bodies.old ≡ body_ys now.args.bodies.old);
   loop-i-measure = λ now. now.n - now.i;
 }
 

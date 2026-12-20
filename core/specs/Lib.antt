@@ -8,7 +8,7 @@ from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌
 from RattleGenerated.Prelude use
     Bool, List, None, Option, Some, [], cond, false, length, pos, refl, true, ℤ, ⊤,
     ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌, ◌<ℤ◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤ℤ◌
-from Rattle.plumb_core.types use Contact, VelState
+from Rattle.plumb_core.types use Body, Contact, VelState
 from native.List use get_elem?
 
 -- Arena, fixed-point (Q16.16: 1.0 = 65536), and angular (BAM: 2*pi = 65536) constants.
@@ -116,3 +116,25 @@ abbrev pub Kept : List Contact → List VelState → List Contact → List VelSt
 Kept cs0 vs0 cs vs =
   (masses vs ≡ masses vs0) × (ends cs ≡ ends cs0)
   × (Isolated (ends cs0) (masses vs0) → (total_px vs ≡ total_px vs0) × (total_py vs ≡ total_py vs0))
+
+-- The linear momentum of every body, as the world stores it (`Body`) and as the solver sees
+-- it (`VelState`), one list per axis, and the sum of such a list.
+abbrev pub body_xs : List Body → List ℤ
+body_xs [] = []
+body_xs (b ∷ rest) = b.px ∷ body_xs rest
+
+abbrev pub body_ys : List Body → List ℤ
+body_ys [] = []
+body_ys (b ∷ rest) = b.py ∷ body_ys rest
+
+abbrev pub vel_xs : List VelState → List ℤ
+vel_xs [] = []
+vel_xs (v ∷ rest) = v.px ∷ vel_xs rest
+
+abbrev pub vel_ys : List VelState → List ℤ
+vel_ys [] = []
+vel_ys (v ∷ rest) = v.py ∷ vel_ys rest
+
+abbrev pub sum : List ℤ → ℤ
+sum [] = pos 0
+sum (x ∷ rest) = x +ℤ sum rest

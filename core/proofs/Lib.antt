@@ -7,6 +7,11 @@ mod proofs ⦃this_target : ThisTarget⦄ where
 from Rattle.core.specs.Lemmas.Auto use auto
 from Rattle.core.specs.Lemmas.Unsafe.Elements use at_set_other
 from Rattle.plumb_core.crate.needs use
+    impl-World-step-returns-clause-momentum_x-goal, impl-World-step-returns-clause-momentum_y-goal,
+    step_contain_all-loop-i-preserved-goal, step_integrate_phase-loop-i-preserved-goal,
+    step_integrate_phase-returns-clause-loaded_x-goal, step_integrate_phase-returns-clause-loaded_y-goal,
+    step_move_bodies-loop-i-preserved-goal, step_move_bodies-returns-clause-stored_x-goal,
+    step_move_bodies-returns-clause-stored_y-goal,
     solve_contact_velocity-returns-clause-conserved_x-goal,
     solve_contact_velocity-returns-clause-conserved_y-goal,
     solve_contact_velocity-returns-clause-masses-goal,
@@ -16,9 +21,11 @@ from Rattle.plumb_core.crate.needs use
     warm_start_contact-returns-clause-conserved_y-goal, warm_start_contact-returns-clause-masses-goal,
     warm_start_contact-returns-then-is_wall-clause-masses-goal
 from Rattle.plumb_core.crate.proofs.Momentum use
-    kept-step, kept-touch, masses-at, masses-set, pair-masses, pair-total_px, pair-total_py
-from RattleGenerated.Prelude use Some, inl, inr, pos, refl, ℤ, ◌+ℤ◌, ◌<ℤ◌, ◌≡◌, ◌≢◌
-from native.List use get_elem?, length-set, set
+    body_xs-set, body_ys-set, kept-step, kept-touch, loaded-step-x, loaded-step-y, masses-at, masses-set,
+    pair-masses, pair-total_px, pair-total_py, step-momentum, stored-step-x, stored-step-y
+from Rattle.plumb_core.specs use body_xs, body_ys, vel_xs, vel_ys
+from RattleGenerated.Prelude use Some, inl, inr, length, pos, refl, take, ℤ, ◌+ℤ◌, ◌<ℤ◌, ◌<◌, ◌≡◌, ◌≢◌
+from native.List use get_elem?, length-set, set, take_of_length-le
 from std.List use append-nil, append_assoc
 from std.Path use ap, sym, ◌∙◌
 
@@ -171,3 +178,187 @@ solve_velocity_backward-loop-ci-preserved known =
       known.solve_contact_velocity.ensures.masses
       known.solve_contact_velocity.ensures.conserved_x
       known.solve_contact_velocity.ensures.conserved_y )
+
+-- The whole step. Loading the solver: after `i` bodies, the first `i` solver entries carry the
+-- momenta of the first `i` bodies, and with no gravity on an axis no momentum has changed.
+pub step_integrate_phase-loop-i-preserved {𝓁} : step_integrate_phase-loop-i-preserved-goal {𝓁}
+step_integrate_phase-loop-i-preserved known =
+  let in_bs : known.loop-i.i < length known.loop-i.bodies =
+        omega only (known.loop-i.invariant.0, known.loop-i-test.is) in
+  let in_vs : known.loop-i.i < length known.loop-i.vel_buf =
+        omega only (known.loop-i.invariant.2, known.requires.sizes.1, known.len-n.ensures.value,
+          known.loop-i-test.is) in
+  ( length-set known.loop-i.bodies known.loop-i.i known.begin_step-updated.result
+      ∙ known.loop-i.invariant.0
+  , length-set known.loop-i.cache known.loop-i.i known.compute_body_cache-bc.result
+      ∙ known.loop-i.invariant.1
+  , length-set known.loop-i.vel_buf known.loop-i.i _ ∙ known.loop-i.invariant.2
+  , rw known.i.is
+      (loaded-step-x known.loop-i.vel_buf known.loop-i.bodies known.loop-i.i _
+        known.begin_step-updated.result in_vs in_bs known.loop-i.invariant.3 refl)
+  , rw known.i.is
+      (loaded-step-y known.loop-i.vel_buf known.loop-i.bodies known.loop-i.i _
+        known.begin_step-updated.result in_vs in_bs known.loop-i.invariant.4 refl)
+  , λ zero.
+      body_xs-set known.loop-i.bodies known.loop-i.i known.element-bodies.value
+          known.begin_step-updated.result known.element-bodies.is
+          (known.begin_step-updated.ensures.zero_gx zero)
+        ∙ known.loop-i.invariant.5 zero
+  , λ zero.
+      body_ys-set known.loop-i.bodies known.loop-i.i known.element-bodies.value
+          known.begin_step-updated.result known.element-bodies.is
+          (known.begin_step-updated.ensures.zero_gy zero)
+        ∙ known.loop-i.invariant.6 zero )
+
+pub step_integrate_phase-returns-clause-loaded_x {𝓁} : step_integrate_phase-returns-clause-loaded_x-goal {𝓁}
+step_integrate_phase-returns-clause-loaded_x known =
+  let all_vs : take known.loop-i.i known.loop-i.vel_buf ≡ known.loop-i.vel_buf =
+        take_of_length-le known.loop-i.vel_buf
+          (omega only (known.loop-i.invariant.2, known.requires.sizes.1, known.len-n.ensures.value,
+            known.loop-i-test.is)) in
+  let all_bs : take known.loop-i.i known.loop-i.bodies ≡ known.loop-i.bodies =
+        take_of_length-le known.loop-i.bodies
+          (omega only (known.loop-i.invariant.0, known.loop-i-test.is)) in
+  rw (known.end-vel_buf, known.end-bodies)
+    (ap vel_xs (sym all_vs) ∙ known.loop-i.invariant.3 ∙ ap body_xs all_bs)
+
+pub step_integrate_phase-returns-clause-loaded_y {𝓁} : step_integrate_phase-returns-clause-loaded_y-goal {𝓁}
+step_integrate_phase-returns-clause-loaded_y known =
+  let all_vs : take known.loop-i.i known.loop-i.vel_buf ≡ known.loop-i.vel_buf =
+        take_of_length-le known.loop-i.vel_buf
+          (omega only (known.loop-i.invariant.2, known.requires.sizes.1, known.len-n.ensures.value,
+            known.loop-i-test.is)) in
+  let all_bs : take known.loop-i.i known.loop-i.bodies ≡ known.loop-i.bodies =
+        take_of_length-le known.loop-i.bodies
+          (omega only (known.loop-i.invariant.0, known.loop-i-test.is)) in
+  rw (known.end-vel_buf, known.end-bodies)
+    (ap vel_ys (sym all_vs) ∙ known.loop-i.invariant.4 ∙ ap body_ys all_bs)
+
+-- Storing the result: after `i` bodies, the first `i` bodies carry the solver's momenta.
+pub step_move_bodies-loop-i-preserved {𝓁} : step_move_bodies-loop-i-preserved-goal {𝓁}
+step_move_bodies-loop-i-preserved known =
+  let in_bs : known.loop-i.i < length known.loop-i.bodies =
+        omega only (known.loop-i.invariant.0, known.loop-i-test.is) in
+  ( length-set known.loop-i.bodies known.loop-i.i known.with_solver_momentum-bodies.result
+      ∙ known.loop-i.invariant.0
+  , rw known.i.is
+      (stored-step-x known.loop-i.bodies known.args.vel_buf.now known.loop-i.i
+        known.with_solver_momentum-bodies.result known.element-vel_buf.value in_bs
+        known.element-vel_buf.is known.loop-i.invariant.1
+        known.with_solver_momentum-bodies.ensures.value.0)
+  , rw known.i.is
+      (stored-step-y known.loop-i.bodies known.args.vel_buf.now known.loop-i.i
+        known.with_solver_momentum-bodies.result known.element-vel_buf.value in_bs
+        known.element-vel_buf.is known.loop-i.invariant.2
+        known.with_solver_momentum-bodies.ensures.value.1) )
+
+pub step_move_bodies-returns-clause-stored_x {𝓁} : step_move_bodies-returns-clause-stored_x-goal {𝓁}
+step_move_bodies-returns-clause-stored_x known =
+  let all_bs : take known.loop-i.i known.loop-i.bodies ≡ known.loop-i.bodies =
+        take_of_length-le known.loop-i.bodies
+          (omega only (known.loop-i.invariant.0, known.loop-i-test.is)) in
+  let all_vs : take known.loop-i.i known.args.vel_buf.now ≡ known.args.vel_buf.now =
+        take_of_length-le known.args.vel_buf.now
+          (omega only (known.requires.sizes, known.len-n.ensures.value, known.loop-i-test.is)) in
+  rw known.end-bodies
+    (ap body_xs (sym all_bs) ∙ known.loop-i.invariant.1 ∙ ap vel_xs all_vs)
+
+pub step_move_bodies-returns-clause-stored_y {𝓁} : step_move_bodies-returns-clause-stored_y-goal {𝓁}
+step_move_bodies-returns-clause-stored_y known =
+  let all_bs : take known.loop-i.i known.loop-i.bodies ≡ known.loop-i.bodies =
+        take_of_length-le known.loop-i.bodies
+          (omega only (known.loop-i.invariant.0, known.loop-i-test.is)) in
+  let all_vs : take known.loop-i.i known.args.vel_buf.now ≡ known.args.vel_buf.now =
+        take_of_length-le known.args.vel_buf.now
+          (omega only (known.requires.sizes, known.len-n.ensures.value, known.loop-i-test.is)) in
+  rw known.end-bodies
+    (ap body_ys (sym all_bs) ∙ known.loop-i.invariant.2 ∙ ap vel_ys all_vs)
+
+-- Pushing bodies back inside the arena moves them; it does not touch their momentum.
+pub step_contain_all-loop-i-preserved {𝓁} : step_contain_all-loop-i-preserved-goal {𝓁}
+step_contain_all-loop-i-preserved known =
+  ( length-set known.loop-i.bodies known.loop-i.i known.contained-bodies.result
+      ∙ known.loop-i.invariant.0
+  , body_xs-set known.loop-i.bodies known.loop-i.i known.element-bodies.value
+        known.contained-bodies.result known.element-bodies.is known.contained-bodies.ensures.value.0
+      ∙ known.loop-i.invariant.1
+  , body_ys-set known.loop-i.bodies known.loop-i.i known.element-bodies.value
+        known.contained-bodies.result known.element-bodies.is known.contained-bodies.ensures.value.1
+      ∙ known.loop-i.invariant.2 )
+
+-- `World::step`, the theorem. The phases are chained by `step-momentum`; what is proved here
+-- is only that each phase starts from the lists the one before left (with sleeping off, the
+-- two sleeping phases are not run).
+pub impl-World-step-returns-clause-momentum_x {𝓁} : impl-World-step-returns-clause-momentum_x-goal {𝓁}
+impl-World-step-returns-clause-momentum_x known awake zero isolated =
+  (step-momentum
+    known.args.self.old.bodies
+    known.deref_mut.result.old known.deref_mut.result.new known.deref_mut-3.result.new
+    known.deref-24.result.now known.deref_mut-13.result.old known.deref_mut-13.result.new
+    known.deref_mut-14.result.old known.deref_mut-14.result.new
+    known.deref_mut-15.result.old known.deref_mut-15.result.new
+    known.deref_mut-17.result.old known.deref_mut-17.result.new
+    known.deref_mut-18.result.old known.deref_mut-18.result.new
+    known.deref-26.result.now known.deref_mut-19.result.new
+    known.deref_mut-20.result.old known.deref_mut-20.result.new known.args.self.new.bodies
+    known.args.self.new.contacts known.args.self.new.vel_buf
+    (grind only known.deref_mut.ensures.before)
+    known.step_integrate_phase-mode.ensures.loaded_x
+    known.step_integrate_phase-mode.ensures.loaded_y
+    (grind only (awake, known.if-sleeping-2.branch, known.deref_mut-13.ensures.before,
+      known.deref_mut-3.ensures.after))
+    known.step_warm_start.ensures.kept
+    (grind only (known.deref-24.ensures.value, known.deref_mut-14.ensures.before))
+    (grind only (known.deref_mut-15.ensures.before, known.deref_mut-13.ensures.after))
+    known.step_solve_velocity.ensures.kept
+    (grind only (known.deref_mut-17.ensures.before, known.deref_mut-14.ensures.after))
+    (grind only (known.deref_mut-18.ensures.before, known.deref_mut-15.ensures.after))
+    known.step_solve_velocity-2.ensures.kept
+    (grind only (known.deref-26.ensures.value, known.deref_mut-18.ensures.after))
+    known.step_move_bodies-2.ensures.stored_x
+    known.step_move_bodies-2.ensures.stored_y
+    (grind only (known.deref_mut-20.ensures.before, known.deref_mut-19.ensures.after))
+    known.step_contain_all.ensures.kept_x
+    known.step_contain_all.ensures.kept_y
+    (grind only (awake, known.end-self, known.if-sleeping-3.branch, known.deref_mut-20.ensures.after))
+    (grind only (known.end-self, known.deref_mut-17.ensures.after))
+    (grind only (known.end-self, known.deref_mut-18.ensures.after))
+    isolated).0
+    (known.step_integrate_phase-mode.ensures.zero_gx zero)
+
+pub impl-World-step-returns-clause-momentum_y {𝓁} : impl-World-step-returns-clause-momentum_y-goal {𝓁}
+impl-World-step-returns-clause-momentum_y known awake zero isolated =
+  (step-momentum
+    known.args.self.old.bodies
+    known.deref_mut.result.old known.deref_mut.result.new known.deref_mut-3.result.new
+    known.deref-24.result.now known.deref_mut-13.result.old known.deref_mut-13.result.new
+    known.deref_mut-14.result.old known.deref_mut-14.result.new
+    known.deref_mut-15.result.old known.deref_mut-15.result.new
+    known.deref_mut-17.result.old known.deref_mut-17.result.new
+    known.deref_mut-18.result.old known.deref_mut-18.result.new
+    known.deref-26.result.now known.deref_mut-19.result.new
+    known.deref_mut-20.result.old known.deref_mut-20.result.new known.args.self.new.bodies
+    known.args.self.new.contacts known.args.self.new.vel_buf
+    (grind only known.deref_mut.ensures.before)
+    known.step_integrate_phase-mode.ensures.loaded_x
+    known.step_integrate_phase-mode.ensures.loaded_y
+    (grind only (awake, known.if-sleeping-2.branch, known.deref_mut-13.ensures.before,
+      known.deref_mut-3.ensures.after))
+    known.step_warm_start.ensures.kept
+    (grind only (known.deref-24.ensures.value, known.deref_mut-14.ensures.before))
+    (grind only (known.deref_mut-15.ensures.before, known.deref_mut-13.ensures.after))
+    known.step_solve_velocity.ensures.kept
+    (grind only (known.deref_mut-17.ensures.before, known.deref_mut-14.ensures.after))
+    (grind only (known.deref_mut-18.ensures.before, known.deref_mut-15.ensures.after))
+    known.step_solve_velocity-2.ensures.kept
+    (grind only (known.deref-26.ensures.value, known.deref_mut-18.ensures.after))
+    known.step_move_bodies-2.ensures.stored_x
+    known.step_move_bodies-2.ensures.stored_y
+    (grind only (known.deref_mut-20.ensures.before, known.deref_mut-19.ensures.after))
+    known.step_contain_all.ensures.kept_x
+    known.step_contain_all.ensures.kept_y
+    (grind only (awake, known.end-self, known.if-sleeping-3.branch, known.deref_mut-20.ensures.after))
+    (grind only (known.end-self, known.deref_mut-17.ensures.after))
+    (grind only (known.end-self, known.deref_mut-18.ensures.after))
+    isolated).1
+    (known.step_integrate_phase-mode.ensures.zero_gy zero)
