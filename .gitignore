@@ -5,3 +5,6 @@ bazel-*
 *.mp4
 *.ppm
 *.gif
+
+!docs/*.gif
+!docs/*.png
