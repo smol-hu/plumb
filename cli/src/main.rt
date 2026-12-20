@@ -14,13 +14,15 @@ use std::io::Write;
 use std::time::Instant;
 
 const USAGE: &str = "\
-plumb — Formally verified deterministic 2D fixed-point rigid-body physics (Anthropic Rattle)
+plumb — deterministic 2D fixed-point rigid-body physics, written in Rattle
 
 USAGE:
-  plumb bench [scene]                                 Run fair Box2D v3 scenes (all, pyramid_210, pyramid_820, mixed_5000, mixed_10000)
-  plumb verify-replay [N] [STEPS]                     Verify bit-exact snapshot/restore rollback and clean replay
-  plumb pipe                                          Headless RL / AI-agent JSONL streaming mode on stdin/stdout
-  plumb render <pyramid|cascade|showcase> <F> <W> <H> Stream 60fps P6 PPM frames to stdout
+  plumb bench [scene] [STEPS]                         Time the scenes of bench/box2d_bench.c (all, pyramid_210, pyramid_820, mixed_5000, mixed_10000)
+  plumb verify-replay [N] [STEPS]                     Test snapshot/restore rollback and clean replay by checksum
+  plumb stack-test [ROWS] [TICKS]                     Let a box pyramid rest (no wrecking ball) and report how far it drifts
+  plumb pipe                                          Text commands on stdin, one JSON object per line on stdout
+  plumb render <stack|pyramid|cascade|showcase|N> <F> <W> <H>
+                                                      Stream 60fps P6 PPM frames to stdout
 ";
 
 fn lcg_next(s: &mut u64) -> u64 {
@@ -31,6 +33,25 @@ fn lcg_next(s: &mut u64) -> u64 {
 /// Build rotating OBB box pyramid resting on floor + heavy wrecking ball smashing from left.
 /// Exact mirror of `bench/box2d_bench.c` (`run_pyramid`) in Y-down screen coordinates.
 fn build_pyramid_world(rows: usize) -> World {
+    let mut world = build_pyramid_only(rows);
+
+    // Heavy wrecking ball smashing into the pyramid from the left
+    world.push(Body::new_circle(
+        80 * SCALE,
+        ARENA_H - 120 * SCALE,
+        260 * SCALE,
+        -40 * SCALE,
+        22 * SCALE,
+        SCALE / 4,
+        (SCALE * 3) / 10,
+        (SCALE * 4) / 10,
+    ));
+
+    world
+}
+
+/// The same box pyramid as `build_pyramid_world`, without the wrecking ball.
+fn build_pyramid_only(rows: usize) -> World {
     let mut world = World::new(0, 98 * SCALE, 4);
 
     let hx = 8 * SCALE;
@@ -56,18 +77,6 @@ fn build_pyramid_world(rows: usize) -> World {
         }
         r += 1;
     }
-
-    // Heavy wrecking ball smashing into the pyramid from the left
-    world.push(Body::new_circle(
-        80 * SCALE,
-        ARENA_H - 120 * SCALE,
-        260 * SCALE,
-        -40 * SCALE,
-        22 * SCALE,
-        SCALE / 4,
-        (SCALE * 3) / 10,
-        (SCALE * 4) / 10,
-    ));
 
     world
 }
@@ -211,6 +220,91 @@ fn cmd_verify_replay(args: &[String]) {
             "FAIL: rollback/replay mismatch (run_a={:016x}, rollback_b={:016x}, clean_c={:016x})",
             hash_a, hash_b, hash_c
         );
+        std::process::exit(1);
+    }
+}
+
+fn abs64(x: i64) -> i64 {
+    if x < 0 { -x } else { x }
+}
+
+/// Print a Q16.16 value as a decimal number of world units with 4 fractional digits.
+fn fmt_units(v: i64) -> String {
+    let neg = v < 0;
+    let a = abs64(v);
+    let whole = a >> 16;
+    let frac = ((a & 65535) * 10000) >> 16;
+    format!("{}{}.{:04}", if neg { "-" } else { "" }, whole, frac)
+}
+
+/// Rest a `rows`-row box pyramid on the arena floor for `ticks` steps with nothing disturbing it,
+/// and report how far the boxes moved from where they were placed. The boxes start with a small
+/// gap between rows (0.16 units), so a settle of about that size per row is expected.
+fn cmd_stack_test(args: &[String]) {
+    let rows: usize = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(20);
+    let ticks: usize = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(600);
+    if rows == 0 || rows > 60 {
+        eprintln!("ROWS must be in 1..=60");
+        std::process::exit(2);
+    }
+    let mut world = build_pyramid_only(rows);
+    let n = world.bodies.len();
+    let top = n - 1;
+    let mut x0: Vec<i64> = Vec::new();
+    let mut y0: Vec<i64> = Vec::new();
+    let mut i: usize = 0;
+    while i < n {
+        x0.push(world.bodies[i].x);
+        y0.push(world.bodies[i].y);
+        i += 1;
+    }
+
+    let mut s: usize = 0;
+    while s < ticks {
+        world.step();
+        s += 1;
+    }
+
+    let mut max_dx: i64 = 0;
+    let mut max_dy: i64 = 0;
+    let mut max_speed: i64 = 0;
+    let mut max_tilt: i64 = 0;
+    i = 0;
+    while i < n {
+        let b = &world.bodies[i];
+        max_dx = max_dx.max(abs64(b.x - x0[i]));
+        max_dy = max_dy.max(abs64(b.y - y0[i]));
+        max_speed = max_speed.max(abs64(b.vx)).max(abs64(b.vy));
+        let tilt = if b.angle > ANGLE_FULL / 2 { ANGLE_FULL - b.angle } else { b.angle };
+        max_tilt = max_tilt.max(tilt);
+        i += 1;
+    }
+    let tb = &world.bodies[top];
+    let top_dx = tb.x - x0[top];
+    let top_dy = tb.y - y0[top];
+    // Rows start 0.16 units apart, so the top box has (rows - 1) * 0.16 units of gap to close.
+    let hy = 8 * SCALE;
+    let gap_total = ((rows - 1) as i64) * ((hy * 202) / 100 - 2 * hy);
+    let top_tilt = if tb.angle > ANGLE_FULL / 2 { ANGLE_FULL - tb.angle } else { tb.angle };
+
+    println!("stack-test: rows={} boxes={} ticks={} dt=1/64 (box 16x16 units, y grows downward)", rows, n, ticks);
+    println!("  top box drift          dx={} dy={} units", fmt_units(top_dx), fmt_units(top_dy));
+    println!("  top box start gap sum  {} units (rows are placed 0.16 units apart)", fmt_units(gap_total));
+    println!("  top box net sink       {} units below a perfectly tight stack", fmt_units(top_dy - gap_total));
+    println!("  top box tilt           {} / 65536 of a turn", top_tilt);
+    println!("  max drift of any box   dx={} dy={} units", fmt_units(max_dx), fmt_units(max_dy));
+    println!("  max tilt of any box    {} / 65536 of a turn", max_tilt);
+    println!("  max speed at the end   {} units/s", fmt_units(max_speed));
+    println!("  checksum               {:016x}", world.checksum());
+
+    // Standing: no box moved sideways by more than a quarter of a box, sank by more than a
+    // quarter of a box beyond the gaps it had to close, or tilted by more than about 5 degrees.
+    let quarter = 4 * SCALE;
+    let standing = max_dx <= quarter && max_dy <= gap_total + quarter && max_tilt <= 910;
+    if standing {
+        println!("RESULT: STANDING");
+    } else {
+        println!("RESULT: COLLAPSED");
         std::process::exit(1);
     }
 }
@@ -1228,6 +1322,8 @@ fn draw_hud(
     act_title: &str,
     tick: u64,
     hash: u64,
+    bodies: usize,
+    avg_step_us: u64,
 ) {
     let scale: usize = if width >= 860 { 2 } else { 1 };
     let bar_h: usize = if scale == 2 { 48 } else { 24 }.min(height);
@@ -1265,15 +1361,16 @@ fn draw_hud(
         y += 1;
     }
 
-    // Top HUD text:
-    // Act 1: PLUMB   RATTLE VERIFIED   OBB PYRAMID + FRICTION   NAN:0   BIT-EXACT
-    // Act 2: PLUMB   RATTLE VERIFIED   5000 RIGID BODIES   NAN:0   BIT-EXACT
+    // Every HUD value is read from the running simulation: the scene title, the live body
+    // count, the tick, the world checksum and the measured mean step time of this run.
+    // Nothing about proofs is drawn here, because the renderer cannot observe a proof.
+    // Top HUD text: PLUMB   <scene title>                         BODIES:5013
     let pad_x = 14 * scale;
     let mut x = pad_x;
     x = draw_text(fb, width, height, x, top_text_y, scale, "PLUMB   ", 240, 250, 255);
-    x = draw_text(fb, width, height, x, top_text_y, scale, "369KB RATTLE   ", 34, 211, 238);
     x = draw_text(fb, width, height, x, top_text_y, scale, act_title, 250, 204, 21);
-    let badge = "NAN:0   BIT-EXACT";
+    let badge_string = format!("BODIES:{}", bodies);
+    let badge = badge_string.as_str();
     let badge_w = badge.len() * 6 * scale;
     let badge_x = if width > badge_w + pad_x && width - badge_w - pad_x > x + 6 * scale {
         width - badge_w - pad_x
@@ -1283,12 +1380,13 @@ fn draw_hud(
     let _ = draw_text(fb, width, height, badge_x, top_text_y, scale, badge, 45, 255, 165);
 
     // 2. Bottom-right compact live telemetry bar: y: H-38..H
-    // TICK:0123   HASH:A4F2C819E0B14402   OVERFLOW:PROVED 0
+    // TICK:0123   HASH:a4f2c819e0b14402   STEP:118US
     let bot_h: usize = if scale == 2 { 38 } else { 20 }.min(height);
     let bot_y0: usize = height - bot_h;
     let tick_str = format!("TICK:{:04}   ", tick);
     let hash_str = format!("HASH:{:016x}   ", hash);
-    let ovf_str = "OVERFLOW:PROVED 0";
+    let step_string = format!("STEP:{}US", avg_step_us);
+    let ovf_str = step_string.as_str();
 
     let total_chars = tick_str.len() + hash_str.len() + ovf_str.len();
     let bot_pad_x = 12 * scale;
@@ -1334,6 +1432,7 @@ fn render_frame(
     view_w: i64,
     view_h: i64,
     act_title: &str,
+    avg_step_us: u64,
 ) {
     fb.copy_from_slice(bg);
 
@@ -1370,7 +1469,7 @@ fn render_frame(
     }
 
     let hash = world.checksum();
-    draw_hud(fb, width, height, act_title, world.tick, hash);
+    draw_hud(fb, width, height, act_title, world.tick, hash, world.bodies.len(), avg_step_us);
 }
 
 fn cmd_render(args: &[String]) {
@@ -1384,9 +1483,18 @@ fn cmd_render(args: &[String]) {
     let cut_frame = (frames * 5) / 12;
 
     let mut is_act1 = false;
-    let mut act2_label = String::from("5K VS BOX2D 3.35/3.70MS");
+    let mut act1_label = "BOX PYRAMID + WRECKING BALLS";
+    let mut has_second_ball = true;
+    let mut act2_label = String::from("FUNNEL CASCADE");
 
     let mut world = match mode {
+        "stack" => {
+            // The 20-row benchmark pyramid with nothing hitting it: shows whether stacks hold.
+            is_act1 = true;
+            has_second_ball = false;
+            act1_label = "20-ROW BOX PYRAMID AT REST";
+            build_pyramid_only(20)
+        }
         "pyramid" | "showcase" => {
             is_act1 = true;
             build_showcase_pyramid()
@@ -1394,11 +1502,11 @@ fn cmd_render(args: &[String]) {
         "cascade" => build_showcase_funnel(5000),
         other => {
             if let Ok(n) = other.parse::<usize>() {
-                act2_label = format!("{} RIGID BODIES", n);
+                act2_label = format!("FUNNEL CASCADE N:{}", n);
                 build_showcase_funnel(n)
             } else {
                 eprintln!(
-                    "Unknown render mode '{}'. Expected: pyramid, cascade, showcase",
+                    "Unknown render mode '{}'. Expected: stack, pyramid, cascade, showcase, or a body count",
                     other
                 );
                 std::process::exit(1);
@@ -1411,16 +1519,24 @@ fn cmd_render(args: &[String]) {
     let header = format!("P6 {} {} 255\n", width, height);
     let mut out = std::io::stdout();
 
+    let mut step_ns_total: u128 = 0;
+    let mut step_count: u128 = 0;
     let mut f: usize = 0;
     while f < frames {
         if is_showcase && f == cut_frame {
             world = build_showcase_funnel(5000);
             is_act1 = false;
+            step_ns_total = 0;
+            step_count = 0;
         }
-        if is_act1 && world.tick == 55 {
+        if is_act1 && has_second_ball && world.tick == 55 {
             spawn_second_wrecking_ball(&mut world);
         }
+        let t_step = Instant::now();
         world.step();
+        step_ns_total += t_step.elapsed().as_nanos();
+        step_count += 1;
+        let avg_step_us = (step_ns_total / step_count / 1000) as u64;
 
         if is_act1 {
             // Zoomed 1:1 camera (740x740 centered on x=500, y: 260..1000)
@@ -1434,7 +1550,8 @@ fn cmd_render(args: &[String]) {
                 260 * SCALE,
                 740 * SCALE,
                 740 * SCALE,
-                "OBB PYRAMID + FRICTION",
+                act1_label,
+                avg_step_us,
             );
         } else {
             // Full arena camera (0..1000 x 0..1000)
@@ -1449,6 +1566,7 @@ fn cmd_render(args: &[String]) {
                 ARENA_W,
                 ARENA_H,
                 act2_label.as_str(),
+                avg_step_us,
             );
         }
 
@@ -1469,6 +1587,7 @@ fn main() {
     match args[1].as_str() {
         "bench" => cmd_bench(&args),
         "verify-replay" => cmd_verify_replay(&args),
+        "stack-test" => cmd_stack_test(&args),
         "pipe" => cmd_pipe(),
         "render" => cmd_render(&args),
         _ => eprint!("{USAGE}"),
