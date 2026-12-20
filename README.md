@@ -1,4 +1,8 @@
-# plumb
+<p align="center">
+  <img src="docs/logo.svg" width="96" height="96" alt="plumb logo" />
+</p>
+
+<h1 align="center">plumb</h1>
 
 **A deterministic 2D rigid-body physics engine (rotating boxes, circles, Coulomb friction, box stacking) in pure Q16.16 fixed-point, written in [Rattle](https://github.com/anthropics/rattle) and machine-checked to be free of overflow, division by zero, out-of-bounds access, panics and non-termination.**
 
