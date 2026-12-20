@@ -1,0 +1,52 @@
+plumb verification record
+=========================
+date (UTC):        2026-12-20T09:10:16Z
+plumb commit:      29d86a252bc29882013533f85ff94d0fa112f254
+rattle checkout:   3237c1496bb7566637d2bacf51c67d8c984d4e56 (Initial release)
+bazel:             bazel 9.4.0
+host:              Linux 6.18.58.1-microsoft-standard-WSL2 x86_64
+
+command:           bazel clean && bazel build //core:plumb_core //cli:plumb   (clean run at 18:02-18:09 KST; the record below was collected right after it)
+exit code:         0
+wall time:         416 s (clean run)
+
+--- axioms ---
+A passing Rattle verdict prints every axiom it rests on and writes them to
+NAME.verdict.axioms. Files found under bazel-bin:
+  (none: the verdict lists no axioms)
+axiom lines in the build log: 0
+
+--- escape hatches in the sources (grep counts) ---
+unsafe blocks/fns in core/src + cli/src:   0
+extern / foreign declarations:              0
+axioms= / unproved= / proved=False in BUILD: 0
+"axiom" declarations in specs/ and proofs/:   0
+holes (?) in proofs:                        0
+
+--- what was checked ---
+#[total] functions in core/src/lib.rt:      62
+fn items in core/src/lib.rt:                60
+ghost invariants in core/src/lib.rt:        41
+requires clauses:                           23
+ensures clauses:                            19
+cli dialect:                                dialect(Rust)
+
+--- verified executable ---
+bazel-bin/cli/plumb:         377328 bytes, sha256 7e78ead280d7f0b39268fade878a458cffa5500dac9ef3df234878ec64446ff1
+bazel-bin/cli/plumb.verdict: 377328 bytes, sha256 7e78ead280d7f0b39268fade878a458cffa5500dac9ef3df234878ec64446ff1
+
+Reproduce: ./scripts/verify_clean.sh   (needs a bootstrapped Rattle checkout at ../rattle)
+
+--- last lines of the clean build log ---
+INFO: Found 2 targets...
+INFO: Elapsed time: 416.076s, Critical Path: 410.55s
+INFO: 81 processes: 12 internal, 69 linux-sandbox.
+INFO: Build completed successfully, 81 total actions
+real	6m56.168s
+user	0m0.438s
+sys	0m0.553s
+exit=0
+
+--- runtime check ---
+$ ./bazel-bin/cli/plumb verify-replay 2000 300
+PASS: bit-exact rollback & deterministic replay verified (N=2000, steps=300, rollback_tick=150, checksum=f3b26997a764891b)
