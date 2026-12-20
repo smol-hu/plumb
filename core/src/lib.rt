@@ -45,6 +45,7 @@ const SCALE_SQ: i64 = 4294967296;        // SCALE * SCALE (2^32) for Q16.16 reci
 const TWO_PI_Q16: i64 = 411775;          // round(2 * pi * 65536)
 const INV_TWO_PI_Q16: i64 = 10430;       // round(65536 / (2 * pi))
 const MAX_OMEGA_RAD: i64 = 8235500;      // fp_mul(MAX_OMEGA, TWO_PI_Q16) (~125.66 rad/s)
+const P_MAX: i64 = 2147483648000;       // MAX_VEL * SCALE: largest linear momentum of any body
 const FP_BOUND: i64 = 2000000000;        // |a|, |b| <= 2e9 => |a * b| <= 4e18 < i64::MAX
 const MAX_LEVER: i64 = 5000000;          // > sqrt(2) * MAX_EXTENT (~4.63M)
 const MAX_IMPULSE: i64 = 1000000000;     // Safe impulse & eff_mass cap well within FP_BOUND
@@ -147,6 +148,137 @@ fn abs_i64(x: i64) -> i64
     } else {
         x
     }
+}
+
+/// Velocity of a body with linear momentum `p` and inverse mass `inv_m`: `p * inv_m` in Q16.16,
+/// rounded to nearest. Momentum is the stored quantity; velocity is always read out through this.
+#[total]
+fn vel_of(p: i64, inv_m: i64) -> i64
+    requires {
+        (pos 0 -ℤ pos 2147483648000) ≤ℤ p × p ≤ℤ pos 2147483648000
+        × pos 0 ≤ℤ inv_m × inv_m ≤ℤ types.MAX_INV_MASS
+    }
+    ensures { (pos 0 -ℤ types.MAX_VEL) ≤ℤ result × result ≤ℤ types.MAX_VEL }
+{
+    clamp_i64((p * inv_m + 32768) >> 16, -MAX_VEL, MAX_VEL)
+}
+
+/// Velocity of a body after its momentum changed: the readout of `p` for a dynamic body, and
+/// the velocity `keep` it already had for a static one (which has no momentum).
+#[total]
+fn readout(p: i64, inv_m: i64, keep: i64) -> i64
+    requires {
+        (pos 0 -ℤ pos 2147483648000) ≤ℤ p × p ≤ℤ pos 2147483648000
+        × pos 0 ≤ℤ inv_m × inv_m ≤ℤ types.MAX_INV_MASS
+        × (pos 0 -ℤ types.MAX_VEL) ≤ℤ keep × keep ≤ℤ types.MAX_VEL
+    }
+    ensures { (pos 0 -ℤ types.MAX_VEL) ≤ℤ result × result ≤ℤ types.MAX_VEL }
+{
+    if inv_m > 0 {
+        vel_of(p, inv_m)
+    } else {
+        keep
+    }
+}
+
+/// Largest momentum (per axis) a body of inverse mass `inv_mass` may carry: the momentum at
+/// `MAX_VEL`, rounded down. Static bodies (`inv_mass == 0`) carry none.
+#[total]
+fn momentum_cap(inv_mass: i64) -> i64
+    requires { pos 0 ≤ℤ inv_mass × inv_mass ≤ℤ types.MAX_INV_MASS }
+    ensures { pos 0 ≤ℤ result × result ≤ℤ pos 2147483648000 }
+{
+    if inv_mass <= 0 {
+        0
+    } else {
+        clamp_i64(P_MAX / inv_mass, 0, P_MAX)
+    }
+}
+
+/// Momentum that reads out as velocity `v`: `v / inv_mass` in Q16.16, rounded to nearest and
+/// kept within `cap`. Static bodies carry none.
+#[total]
+fn momentum_of(v: i64, inv_mass: i64, cap: i64) -> i64
+    requires {
+        (pos 0 -ℤ types.MAX_VEL) ≤ℤ v × v ≤ℤ types.MAX_VEL
+        × pos 0 ≤ℤ inv_mass × inv_mass ≤ℤ types.MAX_INV_MASS
+        × pos 0 ≤ℤ cap × cap ≤ℤ pos 2147483648000
+    }
+    ensures { (pos 0 -ℤ cap) ≤ℤ result × result ≤ℤ cap }
+{
+    if inv_mass <= 0 {
+        return 0;
+    }
+    let num = v * SCALE;
+    let half = inv_mass >> 1;
+    let q = if num >= 0 {
+        clamp_i64((num + half) / inv_mass, 0, P_MAX)
+    } else {
+        -clamp_i64((half - num) / inv_mass, 0, P_MAX)
+    };
+    clamp_i64(q, -cap, cap)
+}
+
+/// The one place where a contact changes linear momentum: body `a` hands the impulse
+/// `(jx, jy)` to body `b`. `a_dyn` / `b_dyn` say which of the two is dynamic (`inv_mass > 0`).
+///
+/// All or nothing: if the impulse would take a dynamic body past its momentum cap, nothing is
+/// changed and the last result is `false`. There is no rounding and no per-body clamping, so
+/// what one body loses the other gains exactly.
+///
+/// Proved:
+/// - `conserved_x`, `conserved_y`: if both bodies are dynamic, the sum of their momenta is
+///   exactly the same before and after, on each axis.
+/// - `opposite_x`, `opposite_y`: the same fact as changes: `a` loses exactly what `b` gains.
+/// - `static_a`, `static_b`: a static body's momentum is never changed.
+/// - `rejected`: when the result is `false`, nothing is changed.
+/// - `applied`: when the result is `true`, every dynamic body got the full impulse.
+#[total]
+fn exchange_momentum(
+    apx: i64,
+    apy: i64,
+    a_cap: i64,
+    a_dyn: bool,
+    bpx: i64,
+    bpy: i64,
+    b_cap: i64,
+    b_dyn: bool,
+    jx: i64,
+    jy: i64,
+) -> (i64, i64, i64, i64, bool)
+    requires a_cap { pos 0 ≤ℤ a_cap × a_cap ≤ℤ pos 2147483648000 }
+    requires b_cap { pos 0 ≤ℤ b_cap × b_cap ≤ℤ pos 2147483648000 }
+    requires a_in { (pos 0 -ℤ a_cap) ≤ℤ apx × apx ≤ℤ a_cap × (pos 0 -ℤ a_cap) ≤ℤ apy × apy ≤ℤ a_cap }
+    requires b_in { (pos 0 -ℤ b_cap) ≤ℤ bpx × bpx ≤ℤ b_cap × (pos 0 -ℤ b_cap) ≤ℤ bpy × bpy ≤ℤ b_cap }
+    requires j_in {
+        (pos 0 -ℤ pos 2000000000) ≤ℤ jx × jx ≤ℤ pos 2000000000
+        × (pos 0 -ℤ pos 2000000000) ≤ℤ jy × jy ≤ℤ pos 2000000000
+    }
+    ensures conserved_x { a_dyn ≡ true → b_dyn ≡ true → result.0 +ℤ result.2 ≡ apx +ℤ bpx }
+    ensures conserved_y { a_dyn ≡ true → b_dyn ≡ true → result.1 +ℤ result.3 ≡ apy +ℤ bpy }
+    ensures opposite_x { a_dyn ≡ true → b_dyn ≡ true → result.0 -ℤ apx ≡ pos 0 -ℤ (result.2 -ℤ bpx) }
+    ensures opposite_y { a_dyn ≡ true → b_dyn ≡ true → result.1 -ℤ apy ≡ pos 0 -ℤ (result.3 -ℤ bpy) }
+    ensures static_a { a_dyn ≡ false → result.0 ≡ apx × result.1 ≡ apy }
+    ensures static_b { b_dyn ≡ false → result.2 ≡ bpx × result.3 ≡ bpy }
+    ensures rejected { result.4 ≡ false → result.0 ≡ apx × result.1 ≡ apy × result.2 ≡ bpx × result.3 ≡ bpy }
+    ensures applied {
+        result.4 ≡ true →
+            (a_dyn ≡ true → result.0 ≡ apx -ℤ jx × result.1 ≡ apy -ℤ jy)
+            × (b_dyn ≡ true → result.2 ≡ bpx +ℤ jx × result.3 ≡ bpy +ℤ jy)
+    }
+    ensures a_out { (pos 0 -ℤ a_cap) ≤ℤ result.0 × result.0 ≤ℤ a_cap × (pos 0 -ℤ a_cap) ≤ℤ result.1 × result.1 ≤ℤ a_cap }
+    ensures b_out { (pos 0 -ℤ b_cap) ≤ℤ result.2 × result.2 ≤ℤ b_cap × (pos 0 -ℤ b_cap) ≤ℤ result.3 × result.3 ≤ℤ b_cap }
+{
+    let nax = if a_dyn { apx - jx } else { apx };
+    let nay = if a_dyn { apy - jy } else { apy };
+    let nbx = if b_dyn { bpx + jx } else { bpx };
+    let nby = if b_dyn { bpy + jy } else { bpy };
+    if nax < -a_cap || nax > a_cap || nay < -a_cap || nay > a_cap
+        || nbx < -b_cap || nbx > b_cap || nby < -b_cap || nby > b_cap
+    {
+        return (apx, apy, bpx, bpy, false);
+    }
+    (nax, nay, nbx, nby, true)
 }
 
 /// Verified non-negative square `x * x` in `u64` for bounded signed deltas `|x| <= 10_000_000`.
@@ -323,8 +455,15 @@ pub struct Body {
     pub shape: u8,
     pub x: i64,
     pub y: i64,
+    /// Velocity. For a dynamic body it is the readout `vel_of(px, inv_mass)` of the momentum.
     pub vx: i64,
     pub vy: i64,
+    /// Linear momentum in Q16.16 (mass times velocity). This is the stored quantity that
+    /// gravity and contacts change; a static body has none.
+    pub px: i64,
+    pub py: i64,
+    /// Largest `|px|`, `|py|` this body may carry (`momentum_cap(inv_mass)`).
+    pub p_cap: i64,
     pub angle: i64,
     pub omega: i64,
     pub hx: i64,
@@ -343,6 +482,9 @@ pub struct Body {
     ghost y_ok: { pos 0 ≤ℤ y × y ≤ℤ types.ARENA_H },
     ghost vx_ok: { (pos 0 -ℤ types.MAX_VEL) ≤ℤ vx × vx ≤ℤ types.MAX_VEL },
     ghost vy_ok: { (pos 0 -ℤ types.MAX_VEL) ≤ℤ vy × vy ≤ℤ types.MAX_VEL },
+    ghost cap_ok: { pos 0 ≤ℤ p_cap × p_cap ≤ℤ pos 2147483648000 },
+    ghost px_ok: { (pos 0 -ℤ p_cap) ≤ℤ px × px ≤ℤ p_cap },
+    ghost py_ok: { (pos 0 -ℤ p_cap) ≤ℤ py × py ≤ℤ p_cap },
     ghost angle_ok: { pos 0 ≤ℤ angle × angle <ℤ types.ANGLE_FULL },
     ghost omega_ok: { (pos 0 -ℤ types.MAX_OMEGA) ≤ℤ omega × omega ≤ℤ types.MAX_OMEGA },
     ghost m_ok: { pos 0 ≤ℤ inv_mass × inv_mass ≤ℤ types.MAX_INV_MASS },
@@ -380,6 +522,13 @@ impl Body {
         } else {
             clamp_i64((2 * inv_mass * SCALE) / r2_q16, 0, MAX_INV_INERTIA)
         };
+        // Momentum is what is stored; the velocity asked for is rounded to the nearest one
+        // that some momentum reads out as (exact when `inv_mass <= SCALE`).
+        let p_cap = momentum_cap(inv_mass);
+        let px = momentum_of(vx, inv_mass, p_cap);
+        let py = momentum_of(vy, inv_mass, p_cap);
+        let vx = readout(px, inv_mass, vx);
+        let vy = readout(py, inv_mass, vy);
 
         Body {
             shape: SHAPE_CIRCLE,
@@ -387,6 +536,9 @@ impl Body {
             y,
             vx,
             vy,
+            px,
+            py,
+            p_cap,
             angle: 0,
             omega: 0,
             hx: r,
@@ -431,6 +583,13 @@ impl Body {
         } else {
             clamp_i64((3 * inv_mass * SCALE) / denom_q16, 0, MAX_INV_INERTIA)
         };
+        // Momentum is what is stored; the velocity asked for is rounded to the nearest one
+        // that some momentum reads out as (exact when `inv_mass <= SCALE`).
+        let p_cap = momentum_cap(inv_mass);
+        let px = momentum_of(vx, inv_mass, p_cap);
+        let py = momentum_of(vy, inv_mass, p_cap);
+        let vx = readout(px, inv_mass, vx);
+        let vy = readout(py, inv_mass, vy);
 
         Body {
             shape: SHAPE_BOX,
@@ -438,6 +597,9 @@ impl Body {
             y,
             vx,
             vy,
+            px,
+            py,
+            p_cap,
             angle,
             omega: 0,
             hx,
@@ -464,15 +626,22 @@ impl Body {
             return *self;
         }
 
-        let nvx = clamp_i64(self.vx + (gx >> 6), -MAX_VEL, MAX_VEL);
-        let nvy = clamp_i64(self.vy + (gy >> 6), -MAX_VEL, MAX_VEL);
+        // Gravity adds `mass * g * dt` of momentum. `p_cap / MAX_VEL` is the mass, so for
+        // `inv_mass == SCALE` this is exactly `g >> 6`, as it was when velocity was stored.
+        let dpx = clamp_i64(((gx >> 6) * self.p_cap) / MAX_VEL, -P_MAX, P_MAX);
+        let dpy = clamp_i64(((gy >> 6) * self.p_cap) / MAX_VEL, -P_MAX, P_MAX);
+        let npx = clamp_i64(self.px + dpx, -self.p_cap, self.p_cap);
+        let npy = clamp_i64(self.py + dpy, -self.p_cap, self.p_cap);
 
         Body {
             shape: self.shape,
             x: self.x,
             y: self.y,
-            vx: nvx,
-            vy: nvy,
+            vx: vel_of(npx, self.inv_mass),
+            vy: vel_of(npy, self.inv_mass),
+            px: npx,
+            py: npy,
+            p_cap: self.p_cap,
             angle: self.angle,
             omega: self.omega,
             hx: self.hx,
@@ -488,17 +657,35 @@ impl Body {
 
 impl Body {
     /// The same body with a new velocity. Static bodies (`inv_mass == 0`) keep theirs.
+    /// The velocity is stored as the nearest momentum, so it may come back rounded.
     #[total]
     pub fn with_velocity(&self, vx: i64, vy: i64, omega: i64) -> Body {
+        let cvx = clamp_i64(vx, -MAX_VEL, MAX_VEL);
+        let cvy = clamp_i64(vy, -MAX_VEL, MAX_VEL);
+        self.with_momentum(
+            momentum_of(cvx, self.inv_mass, self.p_cap),
+            momentum_of(cvy, self.inv_mass, self.p_cap),
+            omega,
+        )
+    }
+
+    /// The same body with a new linear momentum and spin. Static bodies keep theirs.
+    #[total]
+    pub fn with_momentum(&self, px: i64, py: i64, omega: i64) -> Body {
         if self.inv_mass == 0 {
             return *self;
         }
+        let npx = clamp_i64(px, -self.p_cap, self.p_cap);
+        let npy = clamp_i64(py, -self.p_cap, self.p_cap);
         Body {
             shape: self.shape,
             x: self.x,
             y: self.y,
-            vx: clamp_i64(vx, -MAX_VEL, MAX_VEL),
-            vy: clamp_i64(vy, -MAX_VEL, MAX_VEL),
+            vx: vel_of(npx, self.inv_mass),
+            vy: vel_of(npy, self.inv_mass),
+            px: npx,
+            py: npy,
+            p_cap: self.p_cap,
             angle: self.angle,
             omega: clamp_i64(omega, -MAX_OMEGA, MAX_OMEGA),
             hx: self.hx,
@@ -511,15 +698,18 @@ impl Body {
         }
     }
 
-    /// Second half of semi-implicit Euler (`dt = 1/64 s`): move with the solved velocity
-    /// `(vx, vy, omega)`. Static bodies (`inv_mass == 0`) do not move.
+    /// Second half of semi-implicit Euler (`dt = 1/64 s`): take the solved momentum
+    /// `(px, py)` and spin `omega`, and move with the velocity they read out as.
+    /// Static bodies (`inv_mass == 0`) do not move.
     #[total]
-    pub fn integrate_position(&self, vx: i64, vy: i64, omega: i64) -> Body {
+    pub fn integrate_position(&self, px: i64, py: i64, omega: i64) -> Body {
         if self.inv_mass == 0 {
             return *self;
         }
-        let nvx = clamp_i64(vx, -MAX_VEL, MAX_VEL);
-        let nvy = clamp_i64(vy, -MAX_VEL, MAX_VEL);
+        let npx = clamp_i64(px, -self.p_cap, self.p_cap);
+        let npy = clamp_i64(py, -self.p_cap, self.p_cap);
+        let nvx = vel_of(npx, self.inv_mass);
+        let nvy = vel_of(npy, self.inv_mass);
         let nomega = clamp_i64(omega, -MAX_OMEGA, MAX_OMEGA);
         let nx = clamp_i64(self.x + ((nvx + 32) >> 6), 0, ARENA_W);
         let ny = clamp_i64(self.y + ((nvy + 32) >> 6), 0, ARENA_H);
@@ -533,6 +723,9 @@ impl Body {
             y: ny,
             vx: nvx,
             vy: nvy,
+            px: npx,
+            py: npy,
+            p_cap: self.p_cap,
             angle: nangle,
             omega: nomega,
             hx: self.hx,
@@ -656,10 +849,17 @@ fn empty_sorted_entry() -> SortedEntry {
 struct VelState {
     vx: i64,
     vy: i64,
+    /// Linear momentum: what the solver changes. `vx`, `vy` are its readout (`vel_of`).
+    px: i64,
+    py: i64,
+    p_cap: i64,
     w_rad: i64,
     inv_m: i64,
     inv_i: i64,
     dirty: u8,
+    ghost cap_ok: { pos 0 ≤ℤ p_cap × p_cap ≤ℤ pos 2147483648000 },
+    ghost px_ok: { (pos 0 -ℤ p_cap) ≤ℤ px × px ≤ℤ p_cap },
+    ghost py_ok: { (pos 0 -ℤ p_cap) ≤ℤ py × py ≤ℤ p_cap },
     ghost vx_ok: { (pos 0 -ℤ types.MAX_VEL) ≤ℤ vx × vx ≤ℤ types.MAX_VEL },
     ghost vy_ok: { (pos 0 -ℤ types.MAX_VEL) ≤ℤ vy × vy ≤ℤ types.MAX_VEL },
     ghost w_ok: { (pos 0 -ℤ pos 8235500) ≤ℤ w_rad × w_rad ≤ℤ pos 8235500 },
@@ -672,6 +872,9 @@ fn empty_vel_state() -> VelState {
     VelState {
         vx: 0,
         vy: 0,
+        px: 0,
+        py: 0,
+        p_cap: 0,
         w_rad: 0,
         inv_m: 0,
         inv_i: 0,
@@ -1533,12 +1736,16 @@ fn emit_pair_contacts(
     }
 }
 
-/// Ultra-tight Sequential Impulse velocity solve step operating directly on compact L2-resident
-/// `VelState` entries: ZERO divisions, ZERO BAM/rad conversions, ZERO 104-byte Body copies.
+/// One sequential-impulse pass over one contact, on the compact `VelState` entries.
+///
+/// Linear momentum is the stored quantity. A body-body impulse goes through
+/// `exchange_momentum`, which takes it from `a` and gives it to `b` with no rounding, and the
+/// velocities are then read out again with `vel_of`. A wall is not a body, so a wall contact
+/// changes the momentum of its one body.
 #[total]
 fn solve_contact_velocity(c: &mut Contact, vels: &mut [VelState], relax: bool) {
     let n = vels.len();
-    if c.a >= n || (!c.is_wall && c.b >= n) {
+    if c.a >= n || (!c.is_wall && (c.b >= n || c.b == c.a)) {
         return;
     }
     let target = if relax { c.relax_bias } else { c.bias };
@@ -1553,6 +1760,10 @@ fn solve_contact_velocity(c: &mut Contact, vels: &mut [VelState], relax: bool) {
     let va = vels[c.a];
     let inv_ma = va.inv_m;
     let inv_ia = va.inv_i;
+    let a_cap = va.p_cap;
+    let a_dyn = inv_ma > 0;
+    let mut apx = va.px;
+    let mut apy = va.py;
     let mut avx = va.vx;
     let mut avy = va.vy;
     let mut aw = va.w_rad;
@@ -1568,18 +1779,26 @@ fn solve_contact_velocity(c: &mut Contact, vels: &mut [VelState], relax: bool) {
             let djn_raw = clamp_i64(fp_mul(num, c.eff_mass_n), -MAX_IMPULSE, MAX_IMPULSE);
             let new_jn = clamp_i64(c.acc_jn + djn_raw, 0, MAX_IMPULSE);
             let djn = new_jn - c.acc_jn;
-            c.acc_jn = new_jn;
 
-            if djn != 0 {
+            if djn != 0 && a_dyn {
                 let jx = -fp_mul_unit(djn, nx);
                 let jy = -fp_mul_unit(djn, ny);
-                avx = clamp_i64(avx + fp_mul(jx, inv_ma), -MAX_VEL, MAX_VEL);
-                avy = clamp_i64(avy + fp_mul(jy, inv_ma), -MAX_VEL, MAX_VEL);
-                let torque = clamp_i64(fp_mul(rax, jy) - fp_mul(ray, jx), -FP_BOUND, FP_BOUND);
-                aw = clamp_i64(aw + fp_mul(inv_ia, torque), -MAX_OMEGA_RAD, MAX_OMEGA_RAD);
-                a_dirty = 1;
-                vax = avx - fp_mul(aw, ray);
-                vay = avy + fp_mul(aw, rax);
+                let npx = apx + jx;
+                let npy = apy + jy;
+                // All or nothing, as in `exchange_momentum`: an impulse that would take the
+                // body past its momentum cap is not applied and not accumulated.
+                if npx >= -a_cap && npx <= a_cap && npy >= -a_cap && npy <= a_cap {
+                    c.acc_jn = new_jn;
+                    apx = npx;
+                    apy = npy;
+                    avx = vel_of(apx, inv_ma);
+                    avy = vel_of(apy, inv_ma);
+                    let torque = clamp_i64(fp_mul(rax, jy) - fp_mul(ray, jx), -FP_BOUND, FP_BOUND);
+                    aw = clamp_i64(aw + fp_mul(inv_ia, torque), -MAX_OMEGA_RAD, MAX_OMEGA_RAD);
+                    a_dirty = 1;
+                    vax = avx - fp_mul(aw, ray);
+                    vay = avy + fp_mul(aw, rax);
+                }
             }
         }
 
@@ -1590,21 +1809,30 @@ fn solve_contact_velocity(c: &mut Contact, vels: &mut [VelState], relax: bool) {
             let max_jt = fp_mul_unit(c.acc_jn, c.friction);
             let new_jt = clamp_i64(c.acc_jt + djt_raw, -max_jt, max_jt);
             let djt = new_jt - c.acc_jt;
-            c.acc_jt = new_jt;
 
-            if djt != 0 {
+            if djt != 0 && a_dyn {
                 let jtx = -fp_mul_unit(djt, tx);
                 let jty = -fp_mul_unit(djt, ty);
-                avx = clamp_i64(avx + fp_mul(jtx, inv_ma), -MAX_VEL, MAX_VEL);
-                avy = clamp_i64(avy + fp_mul(jty, inv_ma), -MAX_VEL, MAX_VEL);
-                let torque = clamp_i64(fp_mul(rax, jty) - fp_mul(ray, jtx), -FP_BOUND, FP_BOUND);
-                aw = clamp_i64(aw + fp_mul(inv_ia, torque), -MAX_OMEGA_RAD, MAX_OMEGA_RAD);
-                a_dirty = 1;
+                let npx = apx + jtx;
+                let npy = apy + jty;
+                if npx >= -a_cap && npx <= a_cap && npy >= -a_cap && npy <= a_cap {
+                    c.acc_jt = new_jt;
+                    apx = npx;
+                    apy = npy;
+                    avx = vel_of(apx, inv_ma);
+                    avy = vel_of(apy, inv_ma);
+                    let torque = clamp_i64(fp_mul(rax, jty) - fp_mul(ray, jtx), -FP_BOUND, FP_BOUND);
+                    aw = clamp_i64(aw + fp_mul(inv_ia, torque), -MAX_OMEGA_RAD, MAX_OMEGA_RAD);
+                    a_dirty = 1;
+                }
             }
         }
 
         if a_dirty != 0 {
-            vels[c.a] = VelState { vx: avx, vy: avy, w_rad: aw, inv_m: inv_ma, inv_i: inv_ia, dirty: 1 };
+            vels[c.a] = VelState {
+                vx: avx, vy: avy, px: apx, py: apy, p_cap: a_cap,
+                w_rad: aw, inv_m: inv_ma, inv_i: inv_ia, dirty: 1,
+            };
         }
         return;
     }
@@ -1613,8 +1841,12 @@ fn solve_contact_velocity(c: &mut Contact, vels: &mut [VelState], relax: bool) {
     let vb = vels[c.b];
     let inv_mb = vb.inv_m;
     let inv_ib = vb.inv_i;
+    let b_cap = vb.p_cap;
+    let b_dyn = inv_mb > 0;
     let rbx = c.rbx;
     let rby = c.rby;
+    let mut bpx = vb.px;
+    let mut bpy = vb.py;
     let mut bvx = vb.vx;
     let mut bvy = vb.vy;
     let mut bw = vb.w_rad;
@@ -1629,27 +1861,35 @@ fn solve_contact_velocity(c: &mut Contact, vels: &mut [VelState], relax: bool) {
         let djn_raw = clamp_i64(fp_mul(num, c.eff_mass_n), -MAX_IMPULSE, MAX_IMPULSE);
         let new_jn = clamp_i64(c.acc_jn + djn_raw, 0, MAX_IMPULSE);
         let djn = new_jn - c.acc_jn;
-        c.acc_jn = new_jn;
 
         if djn != 0 {
             let jx = fp_mul_unit(djn, nx);
             let jy = fp_mul_unit(djn, ny);
-            if inv_ma > 0 || inv_ia > 0 {
-                avx = clamp_i64(avx - fp_mul(jx, inv_ma), -MAX_VEL, MAX_VEL);
-                avy = clamp_i64(avy - fp_mul(jy, inv_ma), -MAX_VEL, MAX_VEL);
-                let ta = clamp_i64(fp_mul(ray, jx) - fp_mul(rax, jy), -FP_BOUND, FP_BOUND);
-                aw = clamp_i64(aw + fp_mul(inv_ia, ta), -MAX_OMEGA_RAD, MAX_OMEGA_RAD);
-                a_dirty = 1;
+            let (napx, napy, nbpx, nbpy, ok) =
+                exchange_momentum(apx, apy, a_cap, a_dyn, bpx, bpy, b_cap, b_dyn, jx, jy);
+            if ok {
+                c.acc_jn = new_jn;
+                apx = napx;
+                apy = napy;
+                bpx = nbpx;
+                bpy = nbpy;
+                avx = readout(apx, inv_ma, avx);
+                avy = readout(apy, inv_ma, avy);
+                if a_dyn || inv_ia > 0 {
+                    let ta = clamp_i64(fp_mul(ray, jx) - fp_mul(rax, jy), -FP_BOUND, FP_BOUND);
+                    aw = clamp_i64(aw + fp_mul(inv_ia, ta), -MAX_OMEGA_RAD, MAX_OMEGA_RAD);
+                    a_dirty = 1;
+                }
+                bvx = readout(bpx, inv_mb, bvx);
+                bvy = readout(bpy, inv_mb, bvy);
+                if b_dyn || inv_ib > 0 {
+                    let tb = clamp_i64(fp_mul(rbx, jy) - fp_mul(rby, jx), -FP_BOUND, FP_BOUND);
+                    bw = clamp_i64(bw + fp_mul(inv_ib, tb), -MAX_OMEGA_RAD, MAX_OMEGA_RAD);
+                    b_dirty = 1;
+                }
+                rvx = (bvx - fp_mul(bw, rby)) - (avx - fp_mul(aw, ray));
+                rvy = (bvy + fp_mul(bw, rbx)) - (avy + fp_mul(aw, rax));
             }
-            if inv_mb > 0 || inv_ib > 0 {
-                bvx = clamp_i64(bvx + fp_mul(jx, inv_mb), -MAX_VEL, MAX_VEL);
-                bvy = clamp_i64(bvy + fp_mul(jy, inv_mb), -MAX_VEL, MAX_VEL);
-                let tb = clamp_i64(fp_mul(rbx, jy) - fp_mul(rby, jx), -FP_BOUND, FP_BOUND);
-                bw = clamp_i64(bw + fp_mul(inv_ib, tb), -MAX_OMEGA_RAD, MAX_OMEGA_RAD);
-                b_dirty = 1;
-            }
-            rvx = (bvx - fp_mul(bw, rby)) - (avx - fp_mul(aw, ray));
-            rvy = (bvy + fp_mul(bw, rbx)) - (avy + fp_mul(aw, rax));
         }
     }
 
@@ -1660,45 +1900,60 @@ fn solve_contact_velocity(c: &mut Contact, vels: &mut [VelState], relax: bool) {
         let max_jt = fp_mul_unit(c.acc_jn, c.friction);
         let new_jt = clamp_i64(c.acc_jt + djt_raw, -max_jt, max_jt);
         let djt = new_jt - c.acc_jt;
-        c.acc_jt = new_jt;
 
         if djt != 0 {
             let jtx = fp_mul_unit(djt, tx);
             let jty = fp_mul_unit(djt, ty);
-            if inv_ma > 0 || inv_ia > 0 {
-                avx = clamp_i64(avx - fp_mul(jtx, inv_ma), -MAX_VEL, MAX_VEL);
-                avy = clamp_i64(avy - fp_mul(jty, inv_ma), -MAX_VEL, MAX_VEL);
-                let ta = clamp_i64(fp_mul(ray, jtx) - fp_mul(rax, jty), -FP_BOUND, FP_BOUND);
-                aw = clamp_i64(aw + fp_mul(inv_ia, ta), -MAX_OMEGA_RAD, MAX_OMEGA_RAD);
-                a_dirty = 1;
-            }
-            if inv_mb > 0 || inv_ib > 0 {
-                bvx = clamp_i64(bvx + fp_mul(jtx, inv_mb), -MAX_VEL, MAX_VEL);
-                bvy = clamp_i64(bvy + fp_mul(jty, inv_mb), -MAX_VEL, MAX_VEL);
-                let tb = clamp_i64(fp_mul(rbx, jty) - fp_mul(rby, jtx), -FP_BOUND, FP_BOUND);
-                bw = clamp_i64(bw + fp_mul(inv_ib, tb), -MAX_OMEGA_RAD, MAX_OMEGA_RAD);
-                b_dirty = 1;
+            let (napx, napy, nbpx, nbpy, ok) =
+                exchange_momentum(apx, apy, a_cap, a_dyn, bpx, bpy, b_cap, b_dyn, jtx, jty);
+            if ok {
+                c.acc_jt = new_jt;
+                apx = napx;
+                apy = napy;
+                bpx = nbpx;
+                bpy = nbpy;
+                avx = readout(apx, inv_ma, avx);
+                avy = readout(apy, inv_ma, avy);
+                if a_dyn || inv_ia > 0 {
+                    let ta = clamp_i64(fp_mul(ray, jtx) - fp_mul(rax, jty), -FP_BOUND, FP_BOUND);
+                    aw = clamp_i64(aw + fp_mul(inv_ia, ta), -MAX_OMEGA_RAD, MAX_OMEGA_RAD);
+                    a_dirty = 1;
+                }
+                bvx = readout(bpx, inv_mb, bvx);
+                bvy = readout(bpy, inv_mb, bvy);
+                if b_dyn || inv_ib > 0 {
+                    let tb = clamp_i64(fp_mul(rbx, jty) - fp_mul(rby, jtx), -FP_BOUND, FP_BOUND);
+                    bw = clamp_i64(bw + fp_mul(inv_ib, tb), -MAX_OMEGA_RAD, MAX_OMEGA_RAD);
+                    b_dirty = 1;
+                }
             }
         }
     }
 
     if a_dirty != 0 {
-        vels[c.a] = VelState { vx: avx, vy: avy, w_rad: aw, inv_m: inv_ma, inv_i: inv_ia, dirty: 1 };
+        vels[c.a] = VelState {
+            vx: avx, vy: avy, px: apx, py: apy, p_cap: a_cap,
+            w_rad: aw, inv_m: inv_ma, inv_i: inv_ia, dirty: 1,
+        };
     }
     if b_dirty != 0 {
-        vels[c.b] = VelState { vx: bvx, vy: bvy, w_rad: bw, inv_m: inv_mb, inv_i: inv_ib, dirty: 1 };
+        vels[c.b] = VelState {
+            vx: bvx, vy: bvy, px: bpx, py: bpy, p_cap: b_cap,
+            w_rad: bw, inv_m: inv_mb, inv_i: inv_ib, dirty: 1,
+        };
     }
 }
 
 /// Apply the impulses carried over from the previous step (warm starting), so the solver
-/// starts from last step's answer instead of from zero. Same signs as `solve_contact_velocity`.
+/// starts from last step's answer instead of from zero. Same signs as `solve_contact_velocity`,
+/// and the same exact exchange of momentum between the two bodies.
 #[total]
 fn warm_start_contact(c: &Contact, vels: &mut [VelState]) {
     if c.acc_jn == 0 && c.acc_jt == 0 {
         return;
     }
     let n = vels.len();
-    if c.a >= n || (!c.is_wall && c.b >= n) {
+    if c.a >= n || (!c.is_wall && (c.b >= n || c.b == c.a)) {
         return;
     }
     let nx = c.nx;
@@ -1709,23 +1964,46 @@ fn warm_start_contact(c: &Contact, vels: &mut [VelState]) {
     let py = clamp_i64(fp_mul_unit(c.acc_jn, ny) + fp_mul_unit(c.acc_jt, ty), -MAX_IMPULSE, MAX_IMPULSE);
 
     let va = vels[c.a];
-    if va.inv_m > 0 || va.inv_i > 0 {
-        let avx = clamp_i64(va.vx - fp_mul(px, va.inv_m), -MAX_VEL, MAX_VEL);
-        let avy = clamp_i64(va.vy - fp_mul(py, va.inv_m), -MAX_VEL, MAX_VEL);
-        let ta = clamp_i64(fp_mul(c.ray, px) - fp_mul(c.rax, py), -FP_BOUND, FP_BOUND);
-        let aw = clamp_i64(va.w_rad + fp_mul(va.inv_i, ta), -MAX_OMEGA_RAD, MAX_OMEGA_RAD);
-        vels[c.a] = VelState { vx: avx, vy: avy, w_rad: aw, inv_m: va.inv_m, inv_i: va.inv_i, dirty: 1 };
-    }
+    let a_dyn = va.inv_m > 0;
     if c.is_wall {
+        let npx = va.px - px;
+        let npy = va.py - py;
+        if a_dyn && npx >= -va.p_cap && npx <= va.p_cap && npy >= -va.p_cap && npy <= va.p_cap {
+            let ta = clamp_i64(fp_mul(c.ray, px) - fp_mul(c.rax, py), -FP_BOUND, FP_BOUND);
+            let aw = clamp_i64(va.w_rad + fp_mul(va.inv_i, ta), -MAX_OMEGA_RAD, MAX_OMEGA_RAD);
+            vels[c.a] = VelState {
+                vx: vel_of(npx, va.inv_m), vy: vel_of(npy, va.inv_m), px: npx, py: npy, p_cap: va.p_cap,
+                w_rad: aw, inv_m: va.inv_m, inv_i: va.inv_i, dirty: 1,
+            };
+        }
         return;
     }
     let vb = vels[c.b];
-    if vb.inv_m > 0 || vb.inv_i > 0 {
-        let bvx = clamp_i64(vb.vx + fp_mul(px, vb.inv_m), -MAX_VEL, MAX_VEL);
-        let bvy = clamp_i64(vb.vy + fp_mul(py, vb.inv_m), -MAX_VEL, MAX_VEL);
+    let b_dyn = vb.inv_m > 0;
+    let (napx, napy, nbpx, nbpy, ok) =
+        exchange_momentum(va.px, va.py, va.p_cap, a_dyn, vb.px, vb.py, vb.p_cap, b_dyn, px, py);
+    if !ok {
+        return;
+    }
+    if a_dyn || va.inv_i > 0 {
+        let avx = readout(napx, va.inv_m, va.vx);
+        let avy = readout(napy, va.inv_m, va.vy);
+        let ta = clamp_i64(fp_mul(c.ray, px) - fp_mul(c.rax, py), -FP_BOUND, FP_BOUND);
+        let aw = clamp_i64(va.w_rad + fp_mul(va.inv_i, ta), -MAX_OMEGA_RAD, MAX_OMEGA_RAD);
+        vels[c.a] = VelState {
+            vx: avx, vy: avy, px: napx, py: napy, p_cap: va.p_cap,
+            w_rad: aw, inv_m: va.inv_m, inv_i: va.inv_i, dirty: 1,
+        };
+    }
+    if b_dyn || vb.inv_i > 0 {
+        let bvx = readout(nbpx, vb.inv_m, vb.vx);
+        let bvy = readout(nbpy, vb.inv_m, vb.vy);
         let tb = clamp_i64(fp_mul(c.rbx, py) - fp_mul(c.rby, px), -FP_BOUND, FP_BOUND);
         let bw = clamp_i64(vb.w_rad + fp_mul(vb.inv_i, tb), -MAX_OMEGA_RAD, MAX_OMEGA_RAD);
-        vels[c.b] = VelState { vx: bvx, vy: bvy, w_rad: bw, inv_m: vb.inv_m, inv_i: vb.inv_i, dirty: 1 };
+        vels[c.b] = VelState {
+            vx: bvx, vy: bvy, px: nbpx, py: nbpy, p_cap: vb.p_cap,
+            w_rad: bw, inv_m: vb.inv_m, inv_i: vb.inv_i, dirty: 1,
+        };
     }
 }
 
@@ -1919,6 +2197,8 @@ fn bodies_checksum(seed: u64, tick: u64, bodies: &[Body]) -> u64 {
         h = (h ^ i64_to_u64_bits(b.y)).wrapping_mul(1099511628211);
         h = (h ^ i64_to_u64_bits(b.vx)).wrapping_mul(1099511628211);
         h = (h ^ i64_to_u64_bits(b.vy)).wrapping_mul(1099511628211);
+        h = (h ^ i64_to_u64_bits(b.px)).wrapping_mul(1099511628211);
+        h = (h ^ i64_to_u64_bits(b.py)).wrapping_mul(1099511628211);
         h = (h ^ i64_to_u64_bits(b.angle)).wrapping_mul(1099511628211);
         h = (h ^ i64_to_u64_bits(b.omega)).wrapping_mul(1099511628211);
         h = (h ^ i64_to_u64_bits(b.angle_frac)).wrapping_mul(1099511628211);
@@ -2294,6 +2574,9 @@ fn step_integrate_phase(
         let vs = VelState {
             vx: updated.vx,
             vy: updated.vy,
+            px: updated.px,
+            py: updated.py,
+            p_cap: updated.p_cap,
             // Must stay the same expression as `w0` in `step_move_bodies`.
             w_rad: clamp_i64(fp_mul(updated.omega, TWO_PI_Q16), -MAX_OMEGA_RAD, MAX_OMEGA_RAD),
             inv_m: updated.inv_mass,
@@ -2790,9 +3073,9 @@ fn step_move_bodies(bodies: &mut [Body], vel_buf: &[VelState], advance: bool) {
         // `b.omega` now differs from what `vs.w_rad` was derived from; the relax passes go on
         // from `vs.w_rad`, and the second call converts the remaining change the same way.
         bodies[i] = if advance {
-            b.integrate_position(vs.vx, vs.vy, nomega)
+            b.integrate_position(vs.px, vs.py, nomega)
         } else {
-            b.with_velocity(vs.vx, vs.vy, nomega)
+            b.with_momentum(vs.px, vs.py, nomega)
         };
         i += 1;
     }
@@ -2820,6 +3103,7 @@ fn step_contain_all(bodies: &mut [Body], cache: &[BodyCache]) {
                     shape: b.shape,
                     x: nx, y: ny,
                     vx: b.vx, vy: b.vy,
+                    px: b.px, py: b.py, p_cap: b.p_cap,
                     angle: b.angle, omega: b.omega,
                     hx: b.hx, hy: b.hy,
                     inv_mass: b.inv_mass, inv_inertia: b.inv_inertia,
