@@ -45,7 +45,7 @@ The build is the proof: `bazel build //cli:plumb` fails unless every proof oblig
 | 30 rows, 600 ticks | DRIFTED | dx=-4.4884 dy=5.7893 | dx=8.8220 dy=5.7893 | 246 |
 | 40 rows, 600 ticks | COLLAPSED | dx=-301.1061 dy=504.6356 | dx=466.7169 dy=597.5803 | 26800 |
 
-So a 20-row pyramid holds for 600 ticks (about 9.4 s), which v0.1 before this revision could not do: it fell apart within the first second. It is not rock solid: over 6000 ticks the 20-row pyramid stays upright but creeps sideways, and 30 rows and more do not hold. Box2D holds all of these.
+So a 20-row pyramid holds for 600 ticks (about 9.4 s), which the previous revision could not do: in the same test its top box ended 197 units lower, with the pyramid collapsed. It is not rock solid: over 6000 ticks the 20-row pyramid stays upright but creeps sideways, and 30 rows and more do not hold. Box2D was not run on this test, so this is not a comparison.
 
 How a step works now: gravity is applied to velocities; contacts are found where the bodies are; each contact point inherits last step's impulses from the nearest contact point of the same pair (warm starting); 4 sequential-impulse passes run with a push-out term for overlaps; bodies move; 4 more passes run without the push-out term so that fixing an overlap adds no energy.
 
@@ -73,7 +73,6 @@ The scenes are the same, the work per step is not:
 | Shapes | polygons (≤ 8 vertices, rounded), capsules, circles, segments, joints | boxes and circles only |
 | Arithmetic | `float`, SIMD contact solver | `i64` fixed-point, scalar |
 | Sleeping | disabled for the benchmark | none |
-| Stacking quality | holds the 40-row pyramid | holds 20 rows for 600 ticks, not 30 |
 
 Box2D is a complete production engine and it is faster. What `plumb` offers instead is in the section above: integer-only arithmetic and a machine-checked absence of crashes.
 
