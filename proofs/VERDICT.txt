@@ -1,19 +1,19 @@
 plumb verification record
 =========================
-date (UTC):        2026-12-20T11:03:07Z
-plumb commit:      40d6bec07db793f5074fdaee072f081143dcbd7a
+date (UTC):        2026-12-20T11:24:05Z
+plumb commit:      c824433c9ba10b54fc0a7fbd6b0e6e52fd9d483c
 rattle checkout:   3237c1496bb7566637d2bacf51c67d8c984d4e56 (Initial release)
 bazel:             bazel 9.4.0
 host:              Linux 6.18.58.1-microsoft-standard-WSL2 x86_64
 
 command:           bazel clean && bazel build //core:plumb_core //cli:plumb
 exit code:         0
-wall time:         397 s
+wall time:         393 s
 
 --- last lines of the build log ---
 INFO: Analyzed 2 targets (174 packages loaded, 8303 targets configured).
 INFO: Found 2 targets...
-INFO: Elapsed time: 396.899s, Critical Path: 394.26s
+INFO: Elapsed time: 393.363s, Critical Path: 390.63s
 INFO: 81 processes: 12 internal, 69 linux-sandbox.
 INFO: Build completed successfully, 81 total actions
 
@@ -39,7 +39,7 @@ ensures clauses:                            102
 cli dialect:                                dialect(Rust)
 
 --- verified executable ---
-bazel-bin/cli/plumb:         415408 bytes, sha256 4cf61420d18c1cc3d248be38837483864766f285181d4a67e5153dc42720d0bb
-bazel-bin/cli/plumb.verdict: 415408 bytes, sha256 4cf61420d18c1cc3d248be38837483864766f285181d4a67e5153dc42720d0bb
+bazel-bin/cli/plumb:         415408 bytes, sha256 a06f0a9aa8f80f9cbc2e2dbe7646bd713ff191e3ef787d81886153e2e161f435
+bazel-bin/cli/plumb.verdict: 415408 bytes, sha256 a06f0a9aa8f80f9cbc2e2dbe7646bd713ff191e3ef787d81886153e2e161f435
 
 Reproduce: ./scripts/verify_clean.sh   (needs a bootstrapped Rattle checkout at ../rattle)
