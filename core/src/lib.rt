@@ -62,6 +62,9 @@ const PEN_SLOP: i64 = 1024;              // 0.015625 units positional slop (prev
 const MAX_BAUMGARTE_VEL: i64 = 2097152;  // 32.0 units/s cap on the push-out velocity of overlapping bodies
 const MATCH_TOL: i64 = 32768;            // 1.0 unit: how far a contact point may move and keep its impulses
 const RELAX_ITERS: usize = 4;            // extra solver passes without push-out, after positions move
+const SLEEP_TICKS: u8 = 32;              // 0.5 s of quiet before a body may fall asleep
+const SLEEP_VEL: i64 = 16384;            // 0.25 units/s: quiet means |vx|, |vy| at most this
+const SLEEP_OMEGA: i64 = 400;            // and |omega| at most this (about 2.2 degrees/s)
 const SAT_AXIS_BIAS: i64 = 64;           // ~0.001 units axis hysteresis for stable stacking
 
 // Deterministic quarter-wave sine lookup table in Q16.16:
@@ -485,6 +488,11 @@ pub struct Body {
     /// Sub-unit remainder of `angle`, in 1/64 of a binary angle unit. Without it a spin below
     /// 64 units/s would never turn the body at `dt = 1/64`, and resting boxes creep sideways.
     pub angle_frac: i64,
+    /// Sleeping. `quiet` counts the ticks in a row that the body has been slower than the
+    /// sleep thresholds (it stops at `SLEEP_TICKS`). An `asleep` body has no momentum and no
+    /// spin; it is not integrated and the solver treats it as static until it is woken.
+    pub quiet: u8,
+    pub asleep: bool,
     ghost frac_ok: { pos 0 ≤ℤ angle_frac × angle_frac ≤ℤ pos 63 },
     ghost hx_ok: { types.MIN_EXTENT ≤ℤ hx × hx ≤ℤ types.MAX_EXTENT },
     ghost hy_ok: { types.MIN_EXTENT ≤ℤ hy × hy ≤ℤ types.MAX_EXTENT },
@@ -558,6 +566,8 @@ impl Body {
             friction,
             restitution,
             angle_frac: 0,
+            quiet: 0,
+            asleep: false,
         }
     }
 
@@ -619,6 +629,8 @@ impl Body {
             friction,
             restitution,
             angle_frac: 0,
+            quiet: 0,
+            asleep: false,
         }
     }
 
@@ -661,12 +673,101 @@ impl Body {
             friction: self.friction,
             restitution: self.restitution,
             angle_frac: self.angle_frac,
+            quiet: self.quiet,
+            asleep: self.asleep,
         }
     }
 }
 
 impl Body {
-    /// The same body with a new velocity. Static bodies (`inv_mass == 0`) keep theirs.
+    /// The same body, awake, with its quiet count started again.
+    #[total]
+    pub fn woken(&self) -> Body {
+        Body {
+            shape: self.shape,
+            x: self.x,
+            y: self.y,
+            vx: self.vx,
+            vy: self.vy,
+            px: self.px,
+            py: self.py,
+            p_cap: self.p_cap,
+            angle: self.angle,
+            omega: self.omega,
+            hx: self.hx,
+            hy: self.hy,
+            inv_mass: self.inv_mass,
+            inv_inertia: self.inv_inertia,
+            friction: self.friction,
+            restitution: self.restitution,
+            angle_frac: self.angle_frac,
+            quiet: 0,
+            asleep: false,
+        }
+    }
+
+    /// The same body with a new quiet count.
+    #[total]
+    fn with_quiet(&self, quiet: u8) -> Body {
+        Body {
+            shape: self.shape,
+            x: self.x,
+            y: self.y,
+            vx: self.vx,
+            vy: self.vy,
+            px: self.px,
+            py: self.py,
+            p_cap: self.p_cap,
+            angle: self.angle,
+            omega: self.omega,
+            hx: self.hx,
+            hy: self.hy,
+            inv_mass: self.inv_mass,
+            inv_inertia: self.inv_inertia,
+            friction: self.friction,
+            restitution: self.restitution,
+            angle_frac: self.angle_frac,
+            quiet,
+            asleep: self.asleep,
+        }
+    }
+
+    /// The same body put to sleep where it is. What momentum and spin it still had (less than
+    /// the sleep thresholds) is dropped: this is the one place besides gravity, walls and
+    /// static bodies where linear momentum leaves the world.
+    #[total]
+    fn put_to_sleep(&self) -> Body {
+        Body {
+            shape: self.shape,
+            x: self.x,
+            y: self.y,
+            vx: 0,
+            vy: 0,
+            px: 0,
+            py: 0,
+            p_cap: self.p_cap,
+            angle: self.angle,
+            omega: 0,
+            hx: self.hx,
+            hy: self.hy,
+            inv_mass: self.inv_mass,
+            inv_inertia: self.inv_inertia,
+            friction: self.friction,
+            restitution: self.restitution,
+            angle_frac: self.angle_frac,
+            quiet: SLEEP_TICKS,
+            asleep: true,
+        }
+    }
+
+    /// Awake, dynamic, and not yet quiet for `SLEEP_TICKS` ticks: a body that keeps the bodies
+    /// it touches awake, and wakes the sleeping ones.
+    #[total]
+    fn is_restless(&self) -> bool {
+        self.inv_mass > 0 && !self.asleep && self.quiet < SLEEP_TICKS
+    }
+
+    /// The same body with a new velocity, awake. Static bodies (`inv_mass == 0`) keep theirs.
     /// The velocity is stored as the nearest momentum, so it may come back rounded.
     #[total]
     pub fn with_velocity(&self, vx: i64, vy: i64, omega: i64) -> Body {
@@ -679,9 +780,15 @@ impl Body {
         )
     }
 
-    /// The same body with a new linear momentum and spin. Static bodies keep theirs.
+    /// The same body with a new linear momentum and spin, awake. Static bodies keep theirs.
     #[total]
     pub fn with_momentum(&self, px: i64, py: i64, omega: i64) -> Body {
+        self.woken().carry_momentum(px, py, omega)
+    }
+
+    /// The same body with a new linear momentum and spin, and its sleep state as it was.
+    #[total]
+    fn carry_momentum(&self, px: i64, py: i64, omega: i64) -> Body {
         if self.inv_mass == 0 {
             return *self;
         }
@@ -705,6 +812,8 @@ impl Body {
             friction: self.friction,
             restitution: self.restitution,
             angle_frac: self.angle_frac,
+            quiet: self.quiet,
+            asleep: self.asleep,
         }
     }
 
@@ -745,6 +854,8 @@ impl Body {
             friction: self.friction,
             restitution: self.restitution,
             angle_frac: nfrac,
+            quiet: self.quiet,
+            asleep: self.asleep,
         }
     }
 }
@@ -866,6 +977,8 @@ struct VelState {
     w_rad: i64,
     inv_m: i64,
     inv_i: i64,
+    /// Set by `step_sleep_scan` for a body that touches a restless one this step and so may
+    /// not fall asleep. The solver passes it through unchanged.
     dirty: u8,
     ghost cap_ok: { pos 0 ≤ℤ p_cap × p_cap ≤ℤ pos 2147483648000 },
     ghost px_ok: { (pos 0 -ℤ p_cap) ≤ℤ px × px ≤ℤ p_cap },
@@ -1772,6 +1885,10 @@ fn solve_contact_velocity(c: &mut Contact, vels: &mut [VelState], relax: bool)
     ensures masses { specs.masses vels.new ≡ specs.masses vels.old }
     ensures ends { c.new.a ≡ c.old.a × c.new.b ≡ c.old.b × c.new.is_wall ≡ c.old.is_wall }
 {
+    // Both bodies static or asleep: nothing to solve.
+    if c.eff_mass_n == 0 && c.eff_mass_t == 0 {
+        return;
+    }
     let n = vels.len();
     if c.a >= n || (!c.is_wall && (c.b >= n || c.b == c.a)) {
         return;
@@ -1842,7 +1959,6 @@ fn solve_wall(c: &mut Contact, va: VelState, relax: bool) -> VelState
                 avy = vel_of(apy, inv_ma);
                 let torque = clamp_i64(fp_mul(rax, jy) - fp_mul(ray, jx), -FP_BOUND, FP_BOUND);
                 aw = clamp_i64(aw + fp_mul(inv_ia, torque), -MAX_OMEGA_RAD, MAX_OMEGA_RAD);
-                a_dirty = 1;
                 vax = avx - fp_mul(aw, ray);
                 vay = avy + fp_mul(aw, rax);
             }
@@ -1870,7 +1986,6 @@ fn solve_wall(c: &mut Contact, va: VelState, relax: bool) -> VelState
                 avy = vel_of(apy, inv_ma);
                 let torque = clamp_i64(fp_mul(rax, jty) - fp_mul(ray, jtx), -FP_BOUND, FP_BOUND);
                 aw = clamp_i64(aw + fp_mul(inv_ia, torque), -MAX_OMEGA_RAD, MAX_OMEGA_RAD);
-                a_dirty = 1;
             }
         }
     }
@@ -1961,14 +2076,12 @@ fn solve_pair(c: &mut Contact, va: VelState, vb: VelState, relax: bool) -> (VelS
                 if a_dyn || inv_ia > 0 {
                     let ta = clamp_i64(fp_mul(ray, jx) - fp_mul(rax, jy), -FP_BOUND, FP_BOUND);
                     aw = clamp_i64(aw + fp_mul(inv_ia, ta), -MAX_OMEGA_RAD, MAX_OMEGA_RAD);
-                    a_dirty = 1;
                 }
                 bvx = readout(bpx, inv_mb, bvx);
                 bvy = readout(bpy, inv_mb, bvy);
                 if b_dyn || inv_ib > 0 {
                     let tb = clamp_i64(fp_mul(rbx, jy) - fp_mul(rby, jx), -FP_BOUND, FP_BOUND);
                     bw = clamp_i64(bw + fp_mul(inv_ib, tb), -MAX_OMEGA_RAD, MAX_OMEGA_RAD);
-                    b_dirty = 1;
                 }
                 rvx = (bvx - fp_mul(bw, rby)) - (avx - fp_mul(aw, ray));
                 rvy = (bvy + fp_mul(bw, rbx)) - (avy + fp_mul(aw, rax));
@@ -2000,14 +2113,12 @@ fn solve_pair(c: &mut Contact, va: VelState, vb: VelState, relax: bool) -> (VelS
                 if a_dyn || inv_ia > 0 {
                     let ta = clamp_i64(fp_mul(ray, jtx) - fp_mul(rax, jty), -FP_BOUND, FP_BOUND);
                     aw = clamp_i64(aw + fp_mul(inv_ia, ta), -MAX_OMEGA_RAD, MAX_OMEGA_RAD);
-                    a_dirty = 1;
                 }
                 bvx = readout(bpx, inv_mb, bvx);
                 bvy = readout(bpy, inv_mb, bvy);
                 if b_dyn || inv_ib > 0 {
                     let tb = clamp_i64(fp_mul(rbx, jty) - fp_mul(rby, jtx), -FP_BOUND, FP_BOUND);
                     bw = clamp_i64(bw + fp_mul(inv_ib, tb), -MAX_OMEGA_RAD, MAX_OMEGA_RAD);
-                    b_dirty = 1;
                 }
             }
         }
@@ -2046,6 +2157,9 @@ fn warm_start_contact(c: &Contact, vels: &mut [VelState])
     ensures masses { specs.masses vels.new ≡ specs.masses vels.old }
 {
     if c.acc_jn == 0 && c.acc_jt == 0 {
+        return;
+    }
+    if c.eff_mass_n == 0 && c.eff_mass_t == 0 {
         return;
     }
     let n = vels.len();
@@ -2099,7 +2213,7 @@ fn warm_wall(c: &Contact, va: VelState) -> VelState
         let aw = clamp_i64(va.w_rad + fp_mul(va.inv_i, ta), -MAX_OMEGA_RAD, MAX_OMEGA_RAD);
         VelState {
             vx: vel_of(npx, va.inv_m), vy: vel_of(npy, va.inv_m), px: npx, py: npy, p_cap: va.p_cap,
-            w_rad: aw, inv_m: va.inv_m, inv_i: va.inv_i, dirty: 1,
+            w_rad: aw, inv_m: va.inv_m, inv_i: va.inv_i, dirty: va.dirty,
         }
     } else {
         va
@@ -2141,11 +2255,11 @@ fn warm_pair(c: &Contact, va: VelState, vb: VelState) -> (VelState, VelState)
     (
         VelState {
             vx: avx, vy: avy, px: napx, py: napy, p_cap: va.p_cap,
-            w_rad: aw, inv_m: va.inv_m, inv_i: va.inv_i, dirty: 1,
+            w_rad: aw, inv_m: va.inv_m, inv_i: va.inv_i, dirty: va.dirty,
         },
         VelState {
             vx: bvx, vy: bvy, px: nbpx, py: nbpy, p_cap: vb.p_cap,
-            w_rad: bw, inv_m: vb.inv_m, inv_i: vb.inv_i, dirty: 1,
+            w_rad: bw, inv_m: vb.inv_m, inv_i: vb.inv_i, dirty: vb.dirty,
         },
     )
 }
@@ -2352,6 +2466,8 @@ fn bodies_checksum(seed: u64, tick: u64, bodies: &[Body]) -> u64 {
         h = (h ^ i64_to_u64_bits(b.angle)).wrapping_mul(1099511628211);
         h = (h ^ i64_to_u64_bits(b.omega)).wrapping_mul(1099511628211);
         h = (h ^ i64_to_u64_bits(b.angle_frac)).wrapping_mul(1099511628211);
+        h = (h ^ (b.quiet as u64)).wrapping_mul(1099511628211);
+        h = (h ^ (if b.asleep { 1 } else { 0 })).wrapping_mul(1099511628211);
         i += 1;
     }
     h
@@ -2443,6 +2559,8 @@ pub struct World {
     pub gx: i64,
     pub gy: i64,
     pub solver_iters: usize,
+    /// Whether bodies may fall asleep (on by default). Part of the configuration, like gravity.
+    pub sleeping: bool,
     cell_counts: Vec<usize>,
     cell_starts: Vec<usize>,
     cell_cursor: Vec<usize>,
@@ -2495,6 +2613,7 @@ impl World {
             gx,
             gy,
             solver_iters,
+            sleeping: true,
             cell_counts,
             cell_starts,
             cell_cursor,
@@ -2519,6 +2638,20 @@ impl World {
         self.cache.push(empty_body_cache());
         self.vel_buf.push(empty_vel_state());
         self.chain_head.push(0);
+    }
+
+    /// Turn sleeping on or off. With sleeping off, every sleeping body wakes on the next step.
+    #[total]
+    pub fn set_sleeping(&mut self, on: bool)
+        ensures { self.new.sleeping ≡ on }
+    {
+        self.sleeping = on;
+    }
+
+    /// Number of bodies that are asleep.
+    #[total]
+    pub fn asleep_count(&self) -> usize {
+        count_asleep(&self.bodies)
     }
 
     /// Capture a rollback snapshot of the persistent state.
@@ -2547,6 +2680,7 @@ impl World {
         ensures gx { self.new.gx ≡ self.old.gx }
         ensures gy { self.new.gy ≡ self.old.gy }
         ensures iters { self.new.solver_iters ≡ self.old.solver_iters }
+        ensures sleeping { self.new.sleeping ≡ self.old.sleeping }
     {
         reset_scratch(
             snap.bodies.len(),
@@ -2565,8 +2699,8 @@ impl World {
     }
 
     /// The rollback theorem: taking a snapshot and restoring it at once leaves the persistent
-    /// state (tick, bodies, contacts with their warm-start impulses, gravity, iteration count)
-    /// exactly as it was. The scratch buffers are rebuilt, and are not covered.
+    /// state (tick, bodies with their momentum and sleep state, contacts with their warm-start
+    /// impulses, gravity, iteration count, the sleeping switch) exactly as it was. The scratch buffers are rebuilt, and are not covered.
     #[total]
     pub fn snapshot_restore_roundtrip(&mut self)
         ensures tick { self.new.tick ≡ self.old.tick }
@@ -2575,6 +2709,7 @@ impl World {
         ensures gx { self.new.gx ≡ self.old.gx }
         ensures gy { self.new.gy ≡ self.old.gy }
         ensures iters { self.new.solver_iters ≡ self.old.solver_iters }
+        ensures sleeping { self.new.sleeping ≡ self.old.sleeping }
     {
         let snap = self.snapshot();
         self.restore(&snap);
@@ -2614,6 +2749,12 @@ impl World {
             return;
         }
 
+        // Nothing can change while every body is static or asleep: only the tick advances, and
+        // the contacts with their impulses are kept for when something wakes the bodies.
+        if self.sleeping && all_at_rest(&self.bodies) {
+            return;
+        }
+
         // Last step's contacts become `prev_contacts`; this step fills `contacts` afresh.
         std::mem::swap(&mut self.contacts, &mut self.prev_contacts);
         self.contacts.clear();
@@ -2624,6 +2765,7 @@ impl World {
             &mut self.contacts,
             self.gx,
             self.gy,
+            self.sleeping,
         );
         let num_cells = dim * dim;
 
@@ -2682,12 +2824,18 @@ impl World {
 
         build_contact_chains(&self.prev_contacts, &mut self.chain_head, &mut self.chain_next);
         step_match_contacts(&mut self.contacts, &self.prev_contacts, &self.chain_head, &self.chain_next);
+        if self.sleeping {
+            step_sleep_scan(&self.contacts, &mut self.bodies, &mut self.vel_buf);
+        }
         step_warm_start(&self.contacts, &mut self.vel_buf);
         step_solve_velocity(&mut self.contacts, &mut self.vel_buf, self.solver_iters, false);
         step_move_bodies(&mut self.bodies, &self.vel_buf, true);
         step_solve_velocity(&mut self.contacts, &mut self.vel_buf, RELAX_ITERS, true);
         step_move_bodies(&mut self.bodies, &self.vel_buf, false);
         step_contain_all(&mut self.bodies, &self.cache);
+        if self.sleeping {
+            step_update_sleep(&mut self.bodies, &self.vel_buf);
+        }
     }
 }
 
@@ -2699,6 +2847,7 @@ fn step_integrate_phase(
     contacts: &mut Vec<Contact>,
     gx: i64,
     gy: i64,
+    sleeping: bool,
 ) -> (u8, usize, i64)
     requires {
         (pos 0 -ℤ pos 6553600) ≤ℤ gx × gx ≤ℤ pos 6553600
@@ -2717,11 +2866,27 @@ fn step_integrate_phase(
 
     let mut i: usize = 0;
     while i < n {
-        let updated = bodies[i].integrate_velocity(gx, gy);
+        // A sleeping body is left as it is (with sleeping switched off, it wakes here).
+        let before = bodies[i];
+        let current = if before.asleep && !sleeping { before.woken() } else { before };
+        let updated = if current.asleep { current } else { current.integrate_velocity(gx, gy) };
         bodies[i] = updated;
         let bc = compute_body_cache(updated);
         cache[i] = bc;
-        let vs = VelState {
+        let vs = if updated.asleep {
+            // Static as far as the solver is concerned: no inverse mass, no momentum.
+            VelState {
+                vx: 0,
+                vy: 0,
+                px: 0,
+                py: 0,
+                p_cap: updated.p_cap,
+                w_rad: 0,
+                inv_m: 0,
+                inv_i: 0,
+                dirty: 0,
+            }
+        } else { VelState {
             vx: updated.vx,
             vy: updated.vy,
             px: updated.px,
@@ -2732,13 +2897,13 @@ fn step_integrate_phase(
             inv_m: updated.inv_mass,
             inv_i: updated.inv_inertia,
             dirty: 0,
-        };
+        } };
         vel_buf[i] = vs;
 
-        if bc.min_x < WALL_MARGIN
+        if !updated.asleep && (bc.min_x < WALL_MARGIN
             || bc.max_x > ARENA_W - WALL_MARGIN
             || bc.min_y < WALL_MARGIN
-            || bc.max_y > ARENA_H - WALL_MARGIN
+            || bc.max_y > ARENA_H - WALL_MARGIN)
         {
             emit_wall_contacts(i, updated, vs, bc, contacts);
         }
@@ -3235,18 +3400,20 @@ fn step_move_bodies(bodies: &mut [Body], vel_buf: &[VelState], advance: bool) {
     while i < n {
         let vs = vel_buf[i];
         let b = bodies[i];
-        // Convert only the change of spin back to binary angle units. Converting the whole
-        // value there and back every step loses a little each time and makes bodies creep.
-        let w0 = clamp_i64(fp_mul(b.omega, TWO_PI_Q16), -MAX_OMEGA_RAD, MAX_OMEGA_RAD);
-        let dw = clamp_i64(vs.w_rad - w0, -FP_BOUND, FP_BOUND);
-        let nomega = clamp_i64(b.omega + fp_mul(dw, INV_TWO_PI_Q16), -MAX_OMEGA, MAX_OMEGA);
-        // `b.omega` now differs from what `vs.w_rad` was derived from; the relax passes go on
-        // from `vs.w_rad`, and the second call converts the remaining change the same way.
-        bodies[i] = if advance {
-            b.integrate_position(vs.px, vs.py, nomega)
-        } else {
-            b.with_momentum(vs.px, vs.py, nomega)
-        };
+        if !b.asleep {
+            // Convert only the change of spin back to binary angle units. Converting the whole
+            // value there and back every step loses a little each time and makes bodies creep.
+            let w0 = clamp_i64(fp_mul(b.omega, TWO_PI_Q16), -MAX_OMEGA_RAD, MAX_OMEGA_RAD);
+            let dw = clamp_i64(vs.w_rad - w0, -FP_BOUND, FP_BOUND);
+            let nomega = clamp_i64(b.omega + fp_mul(dw, INV_TWO_PI_Q16), -MAX_OMEGA, MAX_OMEGA);
+            // `b.omega` now differs from what `vs.w_rad` was derived from; the relax passes go on
+            // from `vs.w_rad`, and the second call converts the remaining change the same way.
+            bodies[i] = if advance {
+                b.integrate_position(vs.px, vs.py, nomega)
+            } else {
+                b.carry_momentum(vs.px, vs.py, nomega)
+            };
+        }
         i += 1;
     }
 }
@@ -3260,7 +3427,7 @@ fn step_contain_all(bodies: &mut [Body], cache: &[BodyCache]) {
     let mut i: usize = 0;
     while i < n {
         let b = bodies[i];
-        if b.inv_mass > 0 {
+        if b.inv_mass > 0 && !b.asleep {
             let bc = cache[i];
             let min_x = clamp_i64(bc.ext_x, 0, ARENA_W >> 1);
             let max_x = ARENA_W - min_x;
@@ -3279,9 +3446,128 @@ fn step_contain_all(bodies: &mut [Body], cache: &[BodyCache]) {
                     inv_mass: b.inv_mass, inv_inertia: b.inv_inertia,
                     friction: b.friction, restitution: b.restitution,
                     angle_frac: b.angle_frac,
+                    quiet: b.quiet, asleep: b.asleep,
                 };
             }
         }
         i += 1;
     }
+}
+
+/// Sleeping, part one, run once the contacts of this step are known.
+///
+/// A restless body (awake, dynamic, quiet for fewer than `SLEEP_TICKS` ticks) wakes every
+/// sleeping body it touches, and marks every awake body it touches as kept awake for this
+/// step. A body that was just woken is restless itself, so the passes repeat until nothing
+/// changes: everything connected through contacts to a restless body wakes in the same step.
+/// A woken body is still static in this step's solve; it moves from the next step on.
+#[total]
+fn step_sleep_scan(contacts: &[Contact], bodies: &mut [Body], vel_buf: &mut [VelState]) {
+    let n = bodies.len();
+    if vel_buf.len() < n {
+        return;
+    }
+    let num = contacts.len();
+    let mut pass: usize = 0;
+    let mut changed = true;
+    while pass < n && changed {
+        changed = false;
+        let mut k: usize = 0;
+        while k < num {
+            let c = contacts[k];
+            if !c.is_wall && c.a < n && c.b < n && c.a != c.b {
+                let ba = bodies[c.a];
+                let bb = bodies[c.b];
+                if bb.is_restless() && ba.inv_mass > 0 {
+                    if ba.asleep {
+                        bodies[c.a] = ba.woken();
+                        changed = true;
+                    } else {
+                        let v = vel_buf[c.a];
+                        if v.dirty == 0 {
+                            vel_buf[c.a] = VelState {
+                                vx: v.vx, vy: v.vy, px: v.px, py: v.py, p_cap: v.p_cap,
+                                w_rad: v.w_rad, inv_m: v.inv_m, inv_i: v.inv_i, dirty: 1,
+                            };
+                        }
+                    }
+                }
+                if ba.is_restless() && bb.inv_mass > 0 {
+                    if bb.asleep {
+                        bodies[c.b] = bb.woken();
+                        changed = true;
+                    } else {
+                        let v = vel_buf[c.b];
+                        if v.dirty == 0 {
+                            vel_buf[c.b] = VelState {
+                                vx: v.vx, vy: v.vy, px: v.px, py: v.py, p_cap: v.p_cap,
+                                w_rad: v.w_rad, inv_m: v.inv_m, inv_i: v.inv_i, dirty: 1,
+                            };
+                        }
+                    }
+                }
+            }
+            k += 1;
+        }
+        pass += 1;
+    }
+}
+
+/// Sleeping, part two, run at the end of the step: count the quiet ticks of every awake
+/// dynamic body, and put to sleep those that have been quiet for `SLEEP_TICKS` ticks and
+/// touch no restless body.
+#[total]
+fn step_update_sleep(bodies: &mut [Body], vel_buf: &[VelState]) {
+    let n = bodies.len();
+    if vel_buf.len() < n {
+        return;
+    }
+    let mut i: usize = 0;
+    while i < n {
+        let b = bodies[i];
+        if b.inv_mass > 0 && !b.asleep {
+            let slow = b.vx >= -SLEEP_VEL && b.vx <= SLEEP_VEL
+                && b.vy >= -SLEEP_VEL && b.vy <= SLEEP_VEL
+                && b.omega >= -SLEEP_OMEGA && b.omega <= SLEEP_OMEGA;
+            if !slow {
+                if b.quiet != 0 {
+                    bodies[i] = b.with_quiet(0);
+                }
+            } else if b.quiet < SLEEP_TICKS - 1 {
+                bodies[i] = b.with_quiet(b.quiet + 1);
+            } else if vel_buf[i].dirty == 0 {
+                bodies[i] = b.put_to_sleep();
+            } else if b.quiet != SLEEP_TICKS {
+                bodies[i] = b.with_quiet(SLEEP_TICKS);
+            }
+        }
+        i += 1;
+    }
+}
+
+#[total]
+fn count_asleep(bodies: &[Body]) -> usize {
+    let mut count: usize = 0;
+    let mut i: usize = 0;
+    while i < bodies.len() {
+        if bodies[i].asleep {
+            count += 1;
+        }
+        i += 1;
+    }
+    count
+}
+
+/// Whether every body is static or asleep.
+#[total]
+fn all_at_rest(bodies: &[Body]) -> bool {
+    let mut i: usize = 0;
+    while i < bodies.len() {
+        let b = bodies[i];
+        if b.inv_mass > 0 && !b.asleep {
+            return false;
+        }
+        i += 1;
+    }
+    true
 }

@@ -16,7 +16,8 @@ from Rattle.plumb_core.crate.given use
     step_clear_grid-given, step_contain_all-given, step_count_grid-given,
     step_integrate_phase-given, step_match_contacts-given, step_move_bodies-given,
     step_prefix_sum-given, step_scatter_grid-given, step_solve_velocity-given,
-    step_warm_start-given
+    step_sleep_scan-given, step_update_sleep-given, step_warm_start-given,
+    all_at_rest-given, count_asleep-given
 from Rattle.plumb_core.specs use GRID_CELLS, Kept
 
 abbrev pub isqrt_u64 {𝓁} : isqrt_u64-given {𝓁, _}
@@ -219,4 +220,32 @@ abbrev pub clip_and_emit_obb_manifold {𝓁} : clip_and_emit_obb_manifold-given 
 clip_and_emit_obb_manifold = record {
   loop-k = λ now. now.emitted ≤ now.k;
   loop-k-measure = λ now. 2 - now.k;
+}
+
+abbrev pub step_sleep_scan {𝓁} : step_sleep_scan-given {𝓁, _}
+step_sleep_scan = record {
+  loop-pass = λ now.
+    (length now.bodies.old ≡ now.n) × (length now.vel_buf.old ≡ length now.args.vel_buf.old);
+  loop-pass-measure = λ now. now.n - now.pass;
+  loop-k = λ now.
+    (length now.bodies.old ≡ now.n) × (length now.vel_buf.old ≡ length now.args.vel_buf.old);
+  loop-k-measure = λ now. now.num - now.k;
+}
+
+abbrev pub step_update_sleep {𝓁} : step_update_sleep-given {𝓁, _}
+step_update_sleep = record {
+  loop-i = λ now. length now.bodies.old ≡ now.n;
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub count_asleep {𝓁} : count_asleep-given {𝓁, _}
+count_asleep = record {
+  loop-i = λ now. now.count ≤ now.i;
+  loop-i-measure = λ now. length now.bodies - now.i;
+}
+
+abbrev pub all_at_rest {𝓁} : all_at_rest-given {𝓁, _}
+all_at_rest = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. length now.bodies - now.i;
 }
