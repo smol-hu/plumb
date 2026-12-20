@@ -1,0 +1,72 @@
+-- Copyright 2026 plumb contributors
+-- SPDX-License-Identifier: Apache-2.0
+--
+-- Formal mathematical specifications for `plumb_core`:
+-- a deterministic, fixed-point (Q16.16) 2D rigid-body physics engine verified in Rattle.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, false, length, pos, refl, true, ℤ, ⊤,
+    ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌, ◌/ℤ◌, ◌<ℤ◌, ◌≡◌, ◌≢◌, ◌≤ℤ◌
+
+-- Arena, fixed-point (Q16.16: 1.0 = 65536), and angular (BAM: 2*pi = 65536) constants.
+abbrev pub SCALE : ℤ
+SCALE = pos 65536
+
+abbrev pub ARENA_W : ℤ
+ARENA_W = pos 65536000
+
+abbrev pub ARENA_H : ℤ
+ARENA_H = pos 65536000
+
+abbrev pub MAX_VEL : ℤ
+MAX_VEL = pos 32768000
+
+abbrev pub MAX_OMEGA : ℤ
+MAX_OMEGA = pos 1310720
+
+abbrev pub ANGLE_FULL : ℤ
+ANGLE_FULL = pos 65536
+
+abbrev pub MIN_EXTENT : ℤ
+MIN_EXTENT = pos 16384
+
+abbrev pub MAX_EXTENT : ℤ
+MAX_EXTENT = pos 3276800
+
+abbrev pub MAX_INV_MASS : ℤ
+MAX_INV_MASS = pos 655360
+
+abbrev pub MAX_INV_INERTIA : ℤ
+MAX_INV_INERTIA = pos 655360
+
+-- Grid dimensions for O(N) uniform spatial hash broadphase (up to 128 x 128 cells).
+abbrev pub GRID_DIM : ℕ
+GRID_DIM = 128
+
+abbrev pub GRID_CELLS : ℕ
+GRID_CELLS = 16384
+
+-- Exact specification of clamping a signed integer into [lo, hi].
+abbrev pub InRange : ℤ → ℤ → ℤ → Type 0
+InRange lo hi x = (lo ≤ℤ x) × (x ≤ℤ hi)
+
+-- Exact specification of a wrapped binary angle in [0, ANGLE_FULL).
+abbrev pub ValidAngle : ℤ → Type 0
+ValidAngle a = (pos 0 ≤ℤ a) × (a <ℤ ANGLE_FULL)
+
+-- Exact specification of a Q16.16 unit scalar in [-SCALE, SCALE].
+abbrev pub ValidUnit : ℤ → Type 0
+ValidUnit u = ((pos 0 -ℤ SCALE) ≤ℤ u) × (u ≤ℤ SCALE)
+
+-- Exact specification of integer square root: r^2 <= n < (r + 1)^2.
+abbrev pub IsISqrt : ℕ → ℕ → Type 0
+IsISqrt n r = (r * r ≤ n) × (n < (suc r) * (suc r))
+
+-- Exact specification of grid cell index safety (zero runtime bounds checks).
+abbrev pub ValidCell : ℕ → ℕ → Type 0
+ValidCell cx cy = (cx < GRID_DIM) × (cy < GRID_DIM)
+
+-- Soundness predicate: grid coordinates differing by at most 1 in both X and Y.
+abbrev pub WithinOneCell : ℕ → ℕ → Type 0
+WithinOneCell a b = (a ≤ suc b) × (b ≤ suc a)
