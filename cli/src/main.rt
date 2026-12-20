@@ -1271,7 +1271,7 @@ fn draw_hud(
     let pad_x = 14 * scale;
     let mut x = pad_x;
     x = draw_text(fb, width, height, x, top_text_y, scale, "PLUMB   ", 240, 250, 255);
-    x = draw_text(fb, width, height, x, top_text_y, scale, "RATTLE VERIFIED   ", 34, 211, 238);
+    x = draw_text(fb, width, height, x, top_text_y, scale, "369KB RATTLE   ", 34, 211, 238);
     x = draw_text(fb, width, height, x, top_text_y, scale, act_title, 250, 204, 21);
     let badge = "NAN:0   BIT-EXACT";
     let badge_w = badge.len() * 6 * scale;
@@ -1384,7 +1384,7 @@ fn cmd_render(args: &[String]) {
     let cut_frame = (frames * 5) / 12;
 
     let mut is_act1 = false;
-    let mut act2_label = String::from("5000 RIGID BODIES");
+    let mut act2_label = String::from("5K VS BOX2D 3.35/3.70MS");
 
     let mut world = match mode {
         "pyramid" | "showcase" => {
