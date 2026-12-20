@@ -7,7 +7,7 @@
 from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from RattleGenerated.Prelude use
     Bool, List, None, Option, Some, [], cond, false, length, pos, refl, true, ℤ, ⊤,
-    ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌, ◌/ℤ◌, ◌<ℤ◌, ◌≡◌, ◌≢◌, ◌≤ℤ◌
+    ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌, ◌<ℤ◌, ◌≡◌, ◌≢◌, ◌≤ℤ◌
 
 -- Arena, fixed-point (Q16.16: 1.0 = 65536), and angular (BAM: 2*pi = 65536) constants.
 abbrev pub SCALE : ℤ

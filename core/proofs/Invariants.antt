@@ -3,3 +3,183 @@
 
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use length, ⊤, ◌≡◌
+from Rattle.plumb_core.crate.given use
+    check_large_vs_cell-given, check_large_vs_grid-given, check_neighbor_cell_pairs-given,
+    check_self_cell_pairs-given, clip_and_emit_obb_manifold-given, emit_wall_contacts-given,
+    impl-World-new-given, impl-World-restore-given,
+    impl-World-snapshot-given, isqrt_u64-given, solve_velocity_backward-given,
+    solve_velocity_forward-given, step_broadphase_grid-given, step_broadphase_large-given,
+    step_clear_grid-given, step_contain_all-given, step_count_grid-given,
+    step_integrate_phase-given, step_prefix_sum-given, step_scatter_grid-given,
+    step_solve_positions-given, step_solve_velocity-given, step_writeback_vel-given,
+    world_checksum-given
+from Rattle.plumb_core.specs use GRID_CELLS
+
+abbrev pub isqrt_u64 {𝓁} : isqrt_u64-given {𝓁, _}
+isqrt_u64 = record {
+  loop-lo = λ now.
+    (now.lo * now.lo ≤ now.n)
+    × (now.n < now.hi * now.hi)
+    × (now.lo < now.hi)
+    × (now.hi ≤ 2147483648);
+  loop-lo-measure = λ now. now.hi - now.lo;
+}
+
+abbrev pub impl-World-new {𝓁} : impl-World-new-given {𝓁, _}
+impl-World-new = record {
+  loop-i = λ now. now.i ≤ GRID_CELLS;
+  loop-i-measure = λ now. GRID_CELLS - now.i;
+}
+
+abbrev pub impl-World-snapshot {𝓁} : impl-World-snapshot-given {𝓁, _}
+impl-World-snapshot = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. length now.self.bodies - now.i;
+}
+
+abbrev pub impl-World-restore {𝓁} : impl-World-restore-given {𝓁, _}
+impl-World-restore = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. length now.snap.bodies - now.i;
+}
+
+abbrev pub world_checksum {𝓁} : world_checksum-given {𝓁, _}
+world_checksum = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. length now.bodies - now.i;
+}
+
+abbrev pub check_neighbor_cell_pairs {𝓁} : check_neighbor_cell_pairs-given {𝓁, _}
+check_neighbor_cell_pairs = record {
+  loop-pa = λ now. ⊤;
+  loop-pa-measure = λ now. now.end_a - now.pa;
+  loop-pb = λ now. ⊤;
+  loop-pb-measure = λ now. now.end_b - now.pb;
+}
+
+abbrev pub check_self_cell_pairs {𝓁} : check_self_cell_pairs-given {𝓁, _}
+check_self_cell_pairs = record {
+  loop-pa = λ now. ⊤;
+  loop-pa-measure = λ now. now.end_a - now.pa;
+  loop-pb = λ now. ⊤;
+  loop-pb-measure = λ now. now.end_a - now.pb;
+}
+
+abbrev pub step_integrate_phase {𝓁} : step_integrate_phase-given {𝓁, _}
+step_integrate_phase = record {
+  loop-i = λ now.
+    (length now.bodies.old ≡ now.n)
+    × (length now.cache.old ≡ length now.args.cache.old)
+    × (length now.vel_buf.old ≡ length now.args.vel_buf.old);
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub step_clear_grid {𝓁} : step_clear_grid-given {𝓁, _}
+step_clear_grid = record {
+  loop-c = λ now. length now.cell_counts.old ≡ length now.args.cell_counts.old;
+  loop-c-measure = λ now. now.lim - now.c;
+}
+
+abbrev pub step_count_grid {𝓁} : step_count_grid-given {𝓁, _}
+step_count_grid = record {
+  loop-i = λ now. length now.cell_counts.old ≡ now.clen;
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub step_prefix_sum {𝓁} : step_prefix_sum-given {𝓁, _}
+step_prefix_sum = record {
+  loop-c = λ now.
+    (length now.cell_starts.old ≡ length now.args.cell_starts.old)
+    × (length now.cell_cursor.old ≡ length now.args.cell_cursor.old);
+  loop-c-measure = λ now. now.lim - now.c;
+}
+
+abbrev pub step_scatter_grid {𝓁} : step_scatter_grid-given {𝓁, _}
+step_scatter_grid = record {
+  loop-i = λ now.
+    (length now.cell_cursor.old ≡ now.clen)
+    × (length now.sorted_ids.old ≡ length now.args.sorted_ids.old)
+    × (length now.sorted_entries.old ≡ length now.args.sorted_entries.old);
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub step_broadphase_grid {𝓁} : step_broadphase_grid-given {𝓁, _}
+step_broadphase_grid = record {
+  loop-cy = λ now. ⊤;
+  loop-cy-measure = λ now. now.dim - now.cy;
+  loop-cx = λ now. ⊤;
+  loop-cx-measure = λ now. now.dim - now.cx;
+}
+
+abbrev pub check_large_vs_cell {𝓁} : check_large_vs_cell-given {𝓁, _}
+check_large_vs_cell = record {
+  loop-pb = λ now. ⊤;
+  loop-pb-measure = λ now. now.eb - now.pb;
+}
+
+abbrev pub check_large_vs_grid {𝓁} : check_large_vs_grid-given {𝓁, _}
+check_large_vs_grid = record {
+  loop-gy_c = λ now. ⊤;
+  loop-gy_c-measure = λ now. (now.gy_max + 1) - now.gy_c;
+  loop-gx_c = λ now. ⊤;
+  loop-gx_c-measure = λ now. (now.gx_max + 1) - now.gx_c;
+}
+
+abbrev pub step_broadphase_large {𝓁} : step_broadphase_large-given {𝓁, _}
+step_broadphase_large = record {
+  loop-li = λ now. ⊤;
+  loop-li-measure = λ now. now.large_len - now.li;
+  loop-lj = λ now. ⊤;
+  loop-lj-measure = λ now. now.large_len - now.lj;
+}
+
+abbrev pub solve_velocity_forward {𝓁} : solve_velocity_forward-given {𝓁, _}
+solve_velocity_forward = record {
+  loop-ci = λ now. length now.contacts.old ≡ now.num;
+  loop-ci-measure = λ now. now.num - now.ci;
+}
+
+abbrev pub solve_velocity_backward {𝓁} : solve_velocity_backward-given {𝓁, _}
+solve_velocity_backward = record {
+  loop-ci = λ now. (length now.contacts.old ≡ length now.args.contacts.old) × (now.ci ≤ length now.contacts.old);
+  loop-ci-measure = λ now. now.ci;
+}
+
+abbrev pub step_solve_velocity {𝓁} : step_solve_velocity-given {𝓁, _}
+step_solve_velocity = record {
+  loop-iter = λ now. ⊤;
+  loop-iter-measure = λ now. now.solver_iters - now.iter;
+}
+
+abbrev pub step_writeback_vel {𝓁} : step_writeback_vel-given {𝓁, _}
+step_writeback_vel = record {
+  loop-i = λ now. length now.bodies.old ≡ now.n;
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub step_solve_positions {𝓁} : step_solve_positions-given {𝓁, _}
+step_solve_positions = record {
+  loop-k = λ now. ⊤;
+  loop-k-measure = λ now. now.num - now.k;
+}
+
+abbrev pub step_contain_all {𝓁} : step_contain_all-given {𝓁, _}
+step_contain_all = record {
+  loop-i = λ now. length now.bodies.old ≡ now.n;
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub emit_wall_contacts {𝓁} : emit_wall_contacts-given {𝓁, _}
+emit_wall_contacts = record {
+  loop-k = λ now. ⊤;
+  loop-k-measure = λ now. 4 - now.k;
+}
+
+abbrev pub clip_and_emit_obb_manifold {𝓁} : clip_and_emit_obb_manifold-given {𝓁, _}
+clip_and_emit_obb_manifold = record {
+  loop-k = λ now. now.emitted ≤ now.k;
+  loop-k-measure = λ now. 2 - now.k;
+}

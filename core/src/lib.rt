@@ -84,13 +84,38 @@ pub fn fp_mul(a: i64, b: i64) -> i64
         (pos 0 -ℤ pos 2000000000) ≤ℤ a × a ≤ℤ pos 2000000000
         × (pos 0 -ℤ pos 2000000000) ≤ℤ b × b ≤ℤ pos 2000000000
     }
+    ensures {
+        (pos 0 -ℤ pos 61035156250000) ≤ℤ result × result ≤ℤ pos 61035156250000
+    }
 {
     (a * b) >> 16
 }
 
+/// Verified Q16.16 fixed-point multiply by a unit scalar `u` in `[-SCALE, SCALE]`.
+/// Emits identical `(a * u) >> 16` machine code while proving `|result| <= |a|`.
+#[total]
+fn fp_mul_unit(a: i64, u: i64) -> i64
+    requires {
+        (pos 0 -ℤ pos 2000000000) ≤ℤ a × a ≤ℤ pos 2000000000
+        × (pos 0 -ℤ types.SCALE) ≤ℤ u × u ≤ℤ types.SCALE
+    }
+    ensures {
+        (pos 0 -ℤ pos 2000000000) ≤ℤ result × result ≤ℤ pos 2000000000
+        × (pos 0 ≤ℤ a → ((pos 0 -ℤ a) ≤ℤ result × result ≤ℤ a))
+        × (a ≤ℤ pos 0 → (a ≤ℤ result × result ≤ℤ (pos 0 -ℤ a)))
+        × ((pos 0 ≤ℤ a × pos 0 ≤ℤ u) → (pos 0 ≤ℤ result × result ≤ℤ a))
+    }
+{
+    (a * u) >> 16
+}
+
 /// Overflow-safe clamped Q16.16 multiply for general intermediate solver terms.
 #[total]
-fn fp_mul_clamped(a: i64, b: i64) -> i64 {
+fn fp_mul_clamped(a: i64, b: i64) -> i64
+    ensures {
+        (pos 0 -ℤ pos 61035156250000) ≤ℤ result × result ≤ℤ pos 61035156250000
+    }
+{
     let ca = clamp_i64(a, -FP_BOUND, FP_BOUND);
     let cb = clamp_i64(b, -FP_BOUND, FP_BOUND);
     fp_mul(ca, cb)
@@ -99,7 +124,11 @@ fn fp_mul_clamped(a: i64, b: i64) -> i64 {
 /// Overflow-safe absolute value for any `i64`.
 #[total]
 fn abs_i64(x: i64) -> i64
-    ensures { pos 0 ≤ℤ result }
+    ensures {
+        pos 0 ≤ℤ result
+        × (pos 0 ≤ℤ x → result ≡ x)
+        × ((x <ℤ pos 0 × (pos 0 -ℤ pos 9223372036854775807) ≤ℤ x) → result ≡ (pos 0 -ℤ x))
+    }
 {
     if x == i64::MIN {
         i64::MAX
@@ -108,6 +137,16 @@ fn abs_i64(x: i64) -> i64
     } else {
         x
     }
+}
+
+/// Verified non-negative square `x * x` in `u64` for bounded signed deltas `|x| <= 10_000_000`.
+#[total]
+fn sq_u64(x: i64) -> u64
+    requires { (pos 0 -ℤ pos 10000000) ≤ℤ x × x ≤ℤ pos 10000000 }
+    ensures { result ≤ 100000000000000 }
+{
+    let ax = (if x < 0 { -x } else { x }) as u64;
+    ax * ax
 }
 
 /// Verified fast deterministic integer square root (bit-length bracketed binary search).
@@ -119,19 +158,16 @@ pub fn isqrt_u64(n: u64) -> u64
     requires { n ≤ 4611686018427387903 }
     ensures { specs.IsISqrt n result }
 {
-    if n == 0 {
-        return 0;
-    }
-    let lz = n.leading_zeros();
-    let shift = if lz >= 63 {
-        1u32
-    } else if lz <= 2 {
-        31u32
+    let mut lo: u64 = 0;
+    let mut hi: u64 = if n < 65536 {
+        256
+    } else if n < 16777216 {
+        4096
+    } else if n < 4294967296 {
+        65536
     } else {
-        (65 - lz) >> 1
+        2147483648
     };
-    let mut lo: u64 = 1u64 << (shift - 1);
-    let mut hi: u64 = 1u64 << shift;
     while lo + 1 < hi {
         let mid = lo + ((hi - lo) >> 1);
         if mid * mid <= n {
@@ -170,10 +206,11 @@ fn sin_quarter_q16(q: i64) -> i64
     let idx = (q >> 8) as usize;
     let frac = q & 255;
     if idx < 64 {
-        let y0 = SIN_LUT[idx];
-        let y1 = SIN_LUT[idx + 1];
+        let y0 = clamp_i64(SIN_LUT[idx], 0, SCALE);
+        let y1 = clamp_i64(SIN_LUT[idx + 1], 0, SCALE);
         let delta = y1 - y0;
-        let val = y0 + ((delta * frac) >> 8);
+        let f = clamp_i64(frac, 0, 255);
+        let val = y0 + ((delta * f) >> 8);
         clamp_i64(val, 0, SCALE)
     } else {
         SCALE
@@ -271,7 +308,7 @@ fn i64_to_u64_bits(x: i64) -> u64 {
 
 /// A 2D rigid body (Circle or Rotated OBB) whose physical bounds are enforced at compile time
 /// by Rattle ghost invariants. Ghost fields occupy 0 bytes at runtime and emit 0 instructions.
-#[derive(Copy, Drop)]
+#[derive(Copy, Clone, Drop)]
 pub struct Body {
     pub shape: u8,
     pub x: i64,
@@ -435,7 +472,7 @@ impl Body {
 }
 
 /// Per-body per-step precomputed orientation & world-space AABB cache.
-#[derive(Copy, Drop)]
+#[derive(Copy, Clone, Drop)]
 struct BodyCache {
     cos_a: i64,
     sin_a: i64,
@@ -445,6 +482,14 @@ struct BodyCache {
     max_x: i64,
     min_y: i64,
     max_y: i64,
+    ghost cos_ok: { (pos 0 -ℤ types.SCALE) ≤ℤ cos_a × cos_a ≤ℤ types.SCALE },
+    ghost sin_ok: { (pos 0 -ℤ types.SCALE) ≤ℤ sin_a × sin_a ≤ℤ types.SCALE },
+    ghost ex_ok: { pos 0 ≤ℤ ext_x × ext_x ≤ℤ pos 10000000 },
+    ghost ey_ok: { pos 0 ≤ℤ ext_y × ext_y ≤ℤ pos 10000000 },
+    ghost minx_ok: { (pos 0 -ℤ pos 10000000) ≤ℤ min_x × min_x ≤ℤ pos 76000000 },
+    ghost maxx_ok: { (pos 0 -ℤ pos 10000000) ≤ℤ max_x × max_x ≤ℤ pos 76000000 },
+    ghost miny_ok: { (pos 0 -ℤ pos 10000000) ≤ℤ min_y × min_y ≤ℤ pos 76000000 },
+    ghost maxy_ok: { (pos 0 -ℤ pos 10000000) ≤ℤ max_y × max_y ≤ℤ pos 76000000 },
 }
 
 #[total]
@@ -492,8 +537,8 @@ fn compute_body_cache(b: Body) -> BodyCache {
         let s = sin_q16(b.angle);
         let ac = abs_i64(c);
         let as_ = abs_i64(s);
-        let ex = fp_mul(ac, b.hx) + fp_mul(as_, b.hy);
-        let ey = fp_mul(as_, b.hx) + fp_mul(ac, b.hy);
+        let ex = fp_mul_unit(b.hx, ac) + fp_mul_unit(b.hy, as_);
+        let ey = fp_mul_unit(b.hx, as_) + fp_mul_unit(b.hy, ac);
         BodyCache {
             cos_a: c,
             sin_a: s,
@@ -509,7 +554,7 @@ fn compute_body_cache(b: Body) -> BodyCache {
 
 /// Cell-sorted broadphase entry packing `(id, AABB)` sequentially in memory so neighbor-cell
 /// AABB overlap tests stream linearly through L1 cache.
-#[derive(Copy, Drop)]
+#[derive(Copy, Clone, Drop)]
 struct SortedEntry {
     id: usize,
     min_x: i64,
@@ -532,7 +577,7 @@ fn empty_sorted_entry() -> SortedEntry {
 /// Compact L2-cache-resident solver velocity state (48 bytes = < 1 cache line).
 /// Stores `w_rad` directly in Q16.16 rad/s so the inner Sequential Impulse loop executes
 /// with ZERO BAM/rad conversions, ZERO 104-byte `Body` copies, and ZERO divisions.
-#[derive(Copy, Drop)]
+#[derive(Copy, Clone, Drop)]
 struct VelState {
     vx: i64,
     vy: i64,
@@ -540,6 +585,11 @@ struct VelState {
     inv_m: i64,
     inv_i: i64,
     dirty: u8,
+    ghost vx_ok: { (pos 0 -ℤ types.MAX_VEL) ≤ℤ vx × vx ≤ℤ types.MAX_VEL },
+    ghost vy_ok: { (pos 0 -ℤ types.MAX_VEL) ≤ℤ vy × vy ≤ℤ types.MAX_VEL },
+    ghost w_ok: { (pos 0 -ℤ pos 8235500) ≤ℤ w_rad × w_rad ≤ℤ pos 8235500 },
+    ghost m_ok: { pos 0 ≤ℤ inv_m × inv_m ≤ℤ types.MAX_INV_MASS },
+    ghost i_ok: { pos 0 ≤ℤ inv_i × inv_i ≤ℤ types.MAX_INV_INERTIA },
 }
 
 #[total]
@@ -558,7 +608,7 @@ fn empty_vel_state() -> VelState {
 /// All lever arms, Q16.16 effective masses (`eff_mass_n`, `eff_mass_t`), and velocity bias
 /// are computed once on creation while body state is hot in registers — zero separate init pass
 /// and zero hardware divisions inside `solver_iters`.
-#[derive(Copy, Drop)]
+#[derive(Copy, Clone, Drop)]
 struct Contact {
     a: usize,
     b: usize,
@@ -576,6 +626,19 @@ struct Contact {
     bias: i64,
     pen: i64,
     is_wall: bool,
+    ghost nx_ok: { (pos 0 -ℤ types.SCALE) ≤ℤ nx × nx ≤ℤ types.SCALE },
+    ghost ny_ok: { (pos 0 -ℤ types.SCALE) ≤ℤ ny × ny ≤ℤ types.SCALE },
+    ghost rax_ok: { (pos 0 -ℤ pos 5000000) ≤ℤ rax × rax ≤ℤ pos 5000000 },
+    ghost ray_ok: { (pos 0 -ℤ pos 5000000) ≤ℤ ray × ray ≤ℤ pos 5000000 },
+    ghost rbx_ok: { (pos 0 -ℤ pos 5000000) ≤ℤ rbx × rbx ≤ℤ pos 5000000 },
+    ghost rby_ok: { (pos 0 -ℤ pos 5000000) ≤ℤ rby × rby ≤ℤ pos 5000000 },
+    ghost emn_ok: { pos 0 ≤ℤ eff_mass_n × eff_mass_n ≤ℤ pos 1000000000 },
+    ghost emt_ok: { pos 0 ≤ℤ eff_mass_t × eff_mass_t ≤ℤ pos 1000000000 },
+    ghost jn_ok: { pos 0 ≤ℤ acc_jn × acc_jn ≤ℤ pos 1000000000 },
+    ghost jt_ok: { (pos 0 -ℤ pos 1000000000) ≤ℤ acc_jt × acc_jt ≤ℤ pos 1000000000 },
+    ghost fric_ok: { pos 0 ≤ℤ friction × friction ≤ℤ types.SCALE },
+    ghost bias_ok: { (pos 0 -ℤ pos 1000000000) ≤ℤ bias × bias ≤ℤ pos 1000000000 },
+    ghost pen_ok: { pos 0 ≤ℤ pen × pen ≤ℤ pos 200000000 },
 }
 
 /// Push an already-initialized Arena Wall contact directly while body `a` is hot in registers.
@@ -590,14 +653,22 @@ fn push_wall_contact(
     py: i64,
     pen: i64,
     contacts: &mut Vec<Contact>,
-) {
+)
+    requires {
+        (pos 0 -ℤ types.SCALE) ≤ℤ nx × nx ≤ℤ types.SCALE
+        × (pos 0 -ℤ types.SCALE) ≤ℤ ny × ny ≤ℤ types.SCALE
+        × (pos 0 -ℤ pos 500000000) ≤ℤ px × px ≤ℤ pos 500000000
+        × (pos 0 -ℤ pos 500000000) ≤ℤ py × py ≤ℤ pos 500000000
+    }
+{
+    let pen_c = clamp_i64(pen, 0, 200000000);
     let rax = clamp_i64(px - ba.x, -MAX_LEVER, MAX_LEVER);
     let ray = clamp_i64(py - ba.y, -MAX_LEVER, MAX_LEVER);
 
-    let rna = clamp_i64(fp_mul(rax, ny) - fp_mul(ray, nx), -8000000, 8000000);
+    let rna = clamp_i64(fp_mul_unit(rax, ny) - fp_mul_unit(ray, nx), -8000000, 8000000);
     let tx = -ny;
     let ty = nx;
-    let rta = clamp_i64(fp_mul(rax, ty) - fp_mul(ray, tx), -8000000, 8000000);
+    let rta = clamp_i64(fp_mul_unit(rax, ty) - fp_mul_unit(ray, tx), -8000000, 8000000);
 
     let kn = va.inv_m + fp_mul_clamped(va.inv_i, fp_mul(rna, rna));
     let kt = va.inv_m + fp_mul_clamped(va.inv_i, fp_mul(rta, rta));
@@ -612,12 +683,12 @@ fn push_wall_contact(
     } else {
         0
     };
-    let baum = if pen > PEN_SLOP {
-        clamp_i64((pen - PEN_SLOP) << 4, 0, MAX_BAUMGARTE_VEL)
+    let baum = if pen_c > PEN_SLOP {
+        clamp_i64((pen_c - PEN_SLOP) << 4, 0, MAX_BAUMGARTE_VEL)
     } else {
         0
     };
-    let bias = if bounce >= baum { bounce } else { baum };
+    let bias = clamp_i64(if bounce >= baum { bounce } else { baum }, 0, MAX_IMPULSE);
 
     contacts.push(Contact {
         a: id, b: id,
@@ -625,7 +696,7 @@ fn push_wall_contact(
         rax, ray, rbx: 0, rby: 0,
         eff_mass_n, eff_mass_t,
         acc_jn: 0, acc_jt: 0,
-        friction: ba.friction, bias, pen,
+        friction: ba.friction, bias, pen: pen_c,
         is_wall: true,
     });
 }
@@ -647,18 +718,28 @@ fn push_body_contact(
     friction: i64,
     restitution: i64,
     contacts: &mut Vec<Contact>,
-) {
+)
+    requires {
+        (pos 0 -ℤ types.SCALE) ≤ℤ nx × nx ≤ℤ types.SCALE
+        × (pos 0 -ℤ types.SCALE) ≤ℤ ny × ny ≤ℤ types.SCALE
+        × (pos 0 -ℤ pos 10000000000) ≤ℤ px × px ≤ℤ pos 10000000000
+        × (pos 0 -ℤ pos 10000000000) ≤ℤ py × py ≤ℤ pos 10000000000
+        × pos 0 ≤ℤ friction × friction ≤ℤ types.SCALE
+        × pos 0 ≤ℤ restitution × restitution ≤ℤ types.SCALE
+    }
+{
+    let pen_c = clamp_i64(pen, 0, 200000000);
     let rax = clamp_i64(px - ba.x, -MAX_LEVER, MAX_LEVER);
     let ray = clamp_i64(py - ba.y, -MAX_LEVER, MAX_LEVER);
     let rbx = clamp_i64(px - bb.x, -MAX_LEVER, MAX_LEVER);
     let rby = clamp_i64(py - bb.y, -MAX_LEVER, MAX_LEVER);
 
-    let rna = clamp_i64(fp_mul(rax, ny) - fp_mul(ray, nx), -8000000, 8000000);
-    let rnb = clamp_i64(fp_mul(rbx, ny) - fp_mul(rby, nx), -8000000, 8000000);
+    let rna = clamp_i64(fp_mul_unit(rax, ny) - fp_mul_unit(ray, nx), -8000000, 8000000);
+    let rnb = clamp_i64(fp_mul_unit(rbx, ny) - fp_mul_unit(rby, nx), -8000000, 8000000);
     let tx = -ny;
     let ty = nx;
-    let rta = clamp_i64(fp_mul(rax, ty) - fp_mul(ray, tx), -8000000, 8000000);
-    let rtb = clamp_i64(fp_mul(rbx, ty) - fp_mul(rby, tx), -8000000, 8000000);
+    let rta = clamp_i64(fp_mul_unit(rax, ty) - fp_mul_unit(ray, tx), -8000000, 8000000);
+    let rtb = clamp_i64(fp_mul_unit(rbx, ty) - fp_mul_unit(rby, tx), -8000000, 8000000);
 
     let inv_m_sum = va.inv_m + vb.inv_m;
     let kn = inv_m_sum
@@ -680,12 +761,12 @@ fn push_body_contact(
     } else {
         0
     };
-    let baum = if pen > PEN_SLOP {
-        clamp_i64((pen - PEN_SLOP) << 4, 0, MAX_BAUMGARTE_VEL)
+    let baum = if pen_c > PEN_SLOP {
+        clamp_i64((pen_c - PEN_SLOP) << 4, 0, MAX_BAUMGARTE_VEL)
     } else {
         0
     };
-    let bias = if bounce >= baum { bounce } else { baum };
+    let bias = clamp_i64(if bounce >= baum { bounce } else { baum }, 0, MAX_IMPULSE);
 
     contacts.push(Contact {
         a: id_a, b: id_b,
@@ -693,7 +774,7 @@ fn push_body_contact(
         rax, ray, rbx, rby,
         eff_mass_n, eff_mass_t,
         acc_jn: 0, acc_jt: 0,
-        friction, bias, pen,
+        friction, bias, pen: pen_c,
         is_wall: false,
     });
 }
@@ -755,28 +836,31 @@ fn emit_wall_contacts(id: usize, b: Body, va: VelState, cache: BodyCache, contac
     // Rotated OBB: compute exact 4 world corners from cached `(cos_a, sin_a)`.
     let c = cache.cos_a;
     let s = cache.sin_a;
-    let ux = fp_mul(c, b.hx);
-    let uy = fp_mul(s, b.hx);
-    let vx = -fp_mul(s, b.hy);
-    let vy = fp_mul(c, b.hy);
-
-    let cx_arr: [i64; 4] = [
-        b.x + ux + vx,
-        b.x - ux + vx,
-        b.x - ux - vx,
-        b.x + ux - vx,
-    ];
-    let cy_arr: [i64; 4] = [
-        b.y + uy + vy,
-        b.y - uy + vy,
-        b.y - uy - vy,
-        b.y + uy - vy,
-    ];
+    let ux = fp_mul_unit(b.hx, c);
+    let uy = fp_mul_unit(b.hx, s);
+    let vx = -fp_mul_unit(b.hy, s);
+    let vy = fp_mul_unit(b.hy, c);
 
     let mut k: usize = 0;
     while k < 4 {
-        let px = cx_arr[k];
-        let py = cy_arr[k];
+        let px = if k == 0 {
+            b.x + ux + vx
+        } else if k == 1 {
+            b.x - ux + vx
+        } else if k == 2 {
+            b.x - ux - vx
+        } else {
+            b.x + ux - vx
+        };
+        let py = if k == 0 {
+            b.y + uy + vy
+        } else if k == 1 {
+            b.y - uy + vy
+        } else if k == 2 {
+            b.y - uy - vy
+        } else {
+            b.y + uy - vy
+        };
         if px < 0 {
             push_wall_contact(id, b, va, -SCALE, 0, px, py, -px, contacts);
         }
@@ -812,8 +896,8 @@ fn emit_circle_circle(
         return;
     }
 
-    let dist_sq = (dx * dx + dy * dy) as u64;
-    let rad_sq = (rad_sum * rad_sum) as u64;
+    let dist_sq = sq_u64(dx) + sq_u64(dy);
+    let rad_sq = sq_u64(rad_sum);
     if dist_sq >= rad_sq {
         return;
     }
@@ -835,8 +919,8 @@ fn emit_circle_circle(
     let ny = clamp_i64((dy * SCALE) / dist, -SCALE, SCALE);
     let pen = if rad_sum > dist { rad_sum - dist } else { 0 };
     let depth_on_a = a.hx - (pen >> 1);
-    let px = a.x + fp_mul(nx, depth_on_a);
-    let py = a.y + fp_mul(ny, depth_on_a);
+    let px = a.x + fp_mul_unit(depth_on_a, nx);
+    let py = a.y + fp_mul_unit(depth_on_a, ny);
 
     push_body_contact(id_a, a, va, id_b, b, vb, nx, ny, px, py, pen, fric, rest, contacts);
 }
@@ -863,8 +947,8 @@ fn emit_box_circle(
     let c = box_cache.cos_a;
     let s = box_cache.sin_a;
 
-    let lx = fp_mul(dx, c) + fp_mul(dy, s);
-    let ly = -fp_mul(dx, s) + fp_mul(dy, c);
+    let lx = fp_mul_unit(dx, c) + fp_mul_unit(dy, s);
+    let ly = -fp_mul_unit(dx, s) + fp_mul_unit(dy, c);
 
     let clx = clamp_i64(lx, -box_body.hx, box_body.hx);
     let cly = clamp_i64(ly, -box_body.hy, box_body.hy);
@@ -876,8 +960,8 @@ fn emit_box_circle(
         if dlx >= r || dlx <= -r || dly >= r || dly <= -r {
             return;
         }
-        let dist_sq = (dlx * dlx + dly * dly) as u64;
-        let rad_sq = (r * r) as u64;
+        let dist_sq = sq_u64(dlx) + sq_u64(dly);
+        let rad_sq = sq_u64(r);
         if dist_sq >= rad_sq {
             return;
         }
@@ -905,10 +989,10 @@ fn emit_box_circle(
         }
     };
 
-    let mut nx = clamp_i64(fp_mul(lnx, c) - fp_mul(lny, s), -SCALE, SCALE);
-    let mut ny = clamp_i64(fp_mul(lnx, s) + fp_mul(lny, c), -SCALE, SCALE);
-    let px = box_body.x + fp_mul(cpx_l, c) - fp_mul(cpy_l, s);
-    let py = box_body.y + fp_mul(cpx_l, s) + fp_mul(cpy_l, c);
+    let mut nx = clamp_i64(fp_mul_unit(lnx, c) - fp_mul_unit(lny, s), -SCALE, SCALE);
+    let mut ny = clamp_i64(fp_mul_unit(lnx, s) + fp_mul_unit(lny, c), -SCALE, SCALE);
+    let px = box_body.x + fp_mul_unit(cpx_l, c) - fp_mul_unit(cpy_l, s);
+    let py = box_body.y + fp_mul_unit(cpx_l, s) + fp_mul_unit(cpy_l, c);
 
     if flip {
         nx = -nx;
@@ -931,24 +1015,47 @@ fn clip_segment_to_plane(
     pnx: i64,
     pny: i64,
     offset: i64,
-) -> (usize, i64, i64, i64, i64) {
-    let d0 = fp_mul_clamped(v0x, pnx) + fp_mul_clamped(v0y, pny) - offset;
-    let d1 = fp_mul_clamped(v1x, pnx) + fp_mul_clamped(v1y, pny) - offset;
+) -> (usize, i64, i64, i64, i64)
+    requires {
+        (pos 0 -ℤ pos 200000000) ≤ℤ v0x × v0x ≤ℤ pos 200000000
+        × (pos 0 -ℤ pos 200000000) ≤ℤ v0y × v0y ≤ℤ pos 200000000
+        × (pos 0 -ℤ pos 200000000) ≤ℤ v1x × v1x ≤ℤ pos 200000000
+        × (pos 0 -ℤ pos 200000000) ≤ℤ v1y × v1y ≤ℤ pos 200000000
+        × (pos 0 -ℤ types.SCALE) ≤ℤ pnx × pnx ≤ℤ types.SCALE
+        × (pos 0 -ℤ types.SCALE) ≤ℤ pny × pny ≤ℤ types.SCALE
+        × (pos 0 -ℤ pos 200000000) ≤ℤ offset × offset ≤ℤ pos 200000000
+    }
+    ensures {
+        result.0 ≤ 2
+        × (pos 0 -ℤ pos 200000000) ≤ℤ result.1 × result.1 ≤ℤ pos 200000000
+        × (pos 0 -ℤ pos 200000000) ≤ℤ result.2 × result.2 ≤ℤ pos 200000000
+        × (pos 0 -ℤ pos 200000000) ≤ℤ result.3 × result.3 ≤ℤ pos 200000000
+        × (pos 0 -ℤ pos 200000000) ≤ℤ result.4 × result.4 ≤ℤ pos 200000000
+    }
+{
+    let d0 = fp_mul_unit(v0x, pnx) + fp_mul_unit(v0y, pny) - offset;
+    let d1 = fp_mul_unit(v1x, pnx) + fp_mul_unit(v1y, pny) - offset;
 
-    let mut out_x: [i64; 2] = [0, 0];
-    let mut out_y: [i64; 2] = [0, 0];
+    let mut out0x: i64 = 0;
+    let mut out0y: i64 = 0;
+    let mut out1x: i64 = 0;
+    let mut out1y: i64 = 0;
     let mut count: usize = 0;
 
     if d0 <= 0 {
-        out_x[count] = v0x;
-        out_y[count] = v0y;
-        count += 1;
+        out0x = v0x;
+        out0y = v0y;
+        count = 1;
     }
     if d1 <= 0 {
-        if count < 2 {
-            out_x[count] = v1x;
-            out_y[count] = v1y;
-            count += 1;
+        if count == 0 {
+            out0x = v1x;
+            out0y = v1y;
+            count = 1;
+        } else {
+            out1x = v1x;
+            out1y = v1y;
+            count = 2;
         }
     }
 
@@ -957,15 +1064,21 @@ fn clip_segment_to_plane(
         if denom != 0 && count < 2 {
             let d0_c = clamp_i64(d0, -100000000, 100000000);
             let t = clamp_i64((d0_c * SCALE) / denom, 0, SCALE);
-            let ix = v0x + fp_mul_clamped(v1x - v0x, t);
-            let iy = v0y + fp_mul_clamped(v1y - v0y, t);
-            out_x[count] = ix;
-            out_y[count] = iy;
-            count += 1;
+            let ix = clamp_i64(v0x + fp_mul_unit(v1x - v0x, t), -200000000, 200000000);
+            let iy = clamp_i64(v0y + fp_mul_unit(v1y - v0y, t), -200000000, 200000000);
+            if count == 0 {
+                out0x = ix;
+                out0y = iy;
+                count = 1;
+            } else {
+                out1x = ix;
+                out1y = iy;
+                count = 2;
+            }
         }
     }
 
-    (count, out_x[0], out_y[0], out_x[1], out_y[1])
+    (count, out0x, out0y, out1x, out1y)
 }
 
 /// OBB-OBB narrowphase via Separating Axis Theorem (SAT) with 2-point clipped contact manifold
@@ -1028,9 +1141,9 @@ fn emit_box_box(
     let bvy = bux;
 
     // Axis 0: A's local X
-    let ar00 = abs_i64(fp_mul(aux, bux) + fp_mul(auy, buy));
-    let ar01 = abs_i64(fp_mul(aux, bvx) + fp_mul(auy, bvy));
-    let pd0 = fp_mul(dx, aux) + fp_mul(dy, auy);
+    let ar00 = abs_i64(fp_mul_unit(aux, bux) + fp_mul_unit(auy, buy));
+    let ar01 = abs_i64(fp_mul_unit(aux, bvx) + fp_mul_unit(auy, bvy));
+    let pd0 = fp_mul_unit(dx, aux) + fp_mul_unit(dy, auy);
     let rb0 = fp_mul(b.hx, ar00) + fp_mul(b.hy, ar01);
     let ov0 = (a.hx + rb0) - abs_i64(pd0);
     if ov0 <= 0 {
@@ -1040,9 +1153,9 @@ fn emit_box_box(
     // Axis 1: A's local Y
     let avx = -auy;
     let avy = aux;
-    let ar10 = abs_i64(fp_mul(avx, bux) + fp_mul(avy, buy));
-    let ar11 = abs_i64(fp_mul(avx, bvx) + fp_mul(avy, bvy));
-    let pd1 = fp_mul(dx, avx) + fp_mul(dy, avy);
+    let ar10 = abs_i64(fp_mul_unit(avx, bux) + fp_mul_unit(avy, buy));
+    let ar11 = abs_i64(fp_mul_unit(avx, bvx) + fp_mul_unit(avy, bvy));
+    let pd1 = fp_mul_unit(dx, avx) + fp_mul_unit(dy, avy);
     let rb1 = fp_mul(b.hx, ar10) + fp_mul(b.hy, ar11);
     let ov1 = (a.hy + rb1) - abs_i64(pd1);
     if ov1 <= 0 {
@@ -1050,7 +1163,7 @@ fn emit_box_box(
     }
 
     // Axis 2: B's local X
-    let pd2 = fp_mul(dx, bux) + fp_mul(dy, buy);
+    let pd2 = fp_mul_unit(dx, bux) + fp_mul_unit(dy, buy);
     let ra2 = fp_mul(a.hx, ar00) + fp_mul(a.hy, ar10);
     let ov2 = (ra2 + b.hx) - abs_i64(pd2);
     if ov2 <= 0 {
@@ -1058,7 +1171,7 @@ fn emit_box_box(
     }
 
     // Axis 3: B's local Y
-    let pd3 = fp_mul(dx, bvx) + fp_mul(dy, bvy);
+    let pd3 = fp_mul_unit(dx, bvx) + fp_mul_unit(dy, bvy);
     let ra3 = fp_mul(a.hx, ar01) + fp_mul(a.hy, ar11);
     let ov3 = (ra3 + b.hy) - abs_i64(pd3);
     if ov3 <= 0 {
@@ -1089,38 +1202,158 @@ fn emit_box_box(
         best_ny = if pd3 < 0 { -bvy } else { bvy };
     }
 
-    let (ref_x, ref_y, ref_nx, ref_ny, ref_depth, ref_side,
-         inc_rx, inc_ry, inc_hx, inc_hy, iux, iuy, ivx, ivy) =
-        if best_axis == 0 {
-            (a.x, a.y, best_nx, best_ny, a.hx, a.hy,
-             dx, dy, b.hx, b.hy, bux, buy, bvx, bvy)
-        } else if best_axis == 1 {
-            (a.x, a.y, best_nx, best_ny, a.hy, a.hx,
-             dx, dy, b.hx, b.hy, bux, buy, bvx, bvy)
-        } else if best_axis == 2 {
-            (b.x, b.y, -best_nx, -best_ny, b.hx, b.hy,
-             -dx, -dy, a.hx, a.hy, aux, auy, avx, avy)
-        } else {
-            (b.x, b.y, -best_nx, -best_ny, b.hy, b.hx,
-             -dx, -dy, a.hx, a.hy, aux, auy, avx, avy)
-        };
-
-    let du = fp_mul(iux, ref_nx) + fp_mul(iuy, ref_ny);
-    let dv = fp_mul(ivx, ref_nx) + fp_mul(ivy, ref_ny);
-
-    let (v0x, v0y, v1x, v1y) = if abs_i64(du) >= abs_i64(dv) {
-        let fcx = if du > 0 { inc_rx - fp_mul(inc_hx, iux) } else { inc_rx + fp_mul(inc_hx, iux) };
-        let fcy = if du > 0 { inc_ry - fp_mul(inc_hx, iuy) } else { inc_ry + fp_mul(inc_hx, iuy) };
-        let ex = fp_mul(inc_hy, ivx);
-        let ey = fp_mul(inc_hy, ivy);
-        (fcx + ex, fcy + ey, fcx - ex, fcy - ey)
+    if best_axis == 0 {
+        clip_and_emit_obb_manifold(
+            id_a, a, va, id_b, b, vb,
+            best_nx, best_ny, min_ov,
+            a.x, a.y, best_nx, best_ny, a.hx, a.hy,
+            dx, dy, b.hx, b.hy, bux, buy, bvx, bvy,
+            contacts,
+        );
+    } else if best_axis == 1 {
+        clip_and_emit_obb_manifold(
+            id_a, a, va, id_b, b, vb,
+            best_nx, best_ny, min_ov,
+            a.x, a.y, best_nx, best_ny, a.hy, a.hx,
+            dx, dy, b.hx, b.hy, bux, buy, bvx, bvy,
+            contacts,
+        );
+    } else if best_axis == 2 {
+        clip_and_emit_obb_manifold(
+            id_a, a, va, id_b, b, vb,
+            best_nx, best_ny, min_ov,
+            b.x, b.y, -best_nx, -best_ny, b.hx, b.hy,
+            -dx, -dy, a.hx, a.hy, aux, auy, avx, avy,
+            contacts,
+        );
     } else {
-        let fcx = if dv > 0 { inc_rx - fp_mul(inc_hy, ivx) } else { inc_rx + fp_mul(inc_hy, ivx) };
-        let fcy = if dv > 0 { inc_ry - fp_mul(inc_hy, ivy) } else { inc_ry + fp_mul(inc_hy, ivy) };
-        let ex = fp_mul(inc_hx, iux);
-        let ey = fp_mul(inc_hx, iuy);
-        (fcx + ex, fcy + ey, fcx - ex, fcy - ey)
-    };
+        clip_and_emit_obb_manifold(
+            id_a, a, va, id_b, b, vb,
+            best_nx, best_ny, min_ov,
+            b.x, b.y, -best_nx, -best_ny, b.hy, b.hx,
+            -dx, -dy, a.hx, a.hy, aux, auy, avx, avy,
+            contacts,
+        );
+    }
+}
+
+/// Select the two vertices of the incident OBB face most anti-parallel to `ref_n`.
+#[total]
+fn select_incident_edge(
+    inc_rx: i64,
+    inc_ry: i64,
+    inc_hx: i64,
+    inc_hy: i64,
+    iux: i64,
+    iuy: i64,
+    ivx: i64,
+    ivy: i64,
+    ref_nx: i64,
+    ref_ny: i64,
+) -> (i64, i64, i64, i64)
+    requires {
+        (pos 0 -ℤ types.ARENA_W) ≤ℤ inc_rx × inc_rx ≤ℤ types.ARENA_W
+        × (pos 0 -ℤ types.ARENA_H) ≤ℤ inc_ry × inc_ry ≤ℤ types.ARENA_H
+        × pos 0 ≤ℤ inc_hx × inc_hx ≤ℤ types.MAX_EXTENT
+        × pos 0 ≤ℤ inc_hy × inc_hy ≤ℤ types.MAX_EXTENT
+        × (pos 0 -ℤ types.SCALE) ≤ℤ iux × iux ≤ℤ types.SCALE
+        × (pos 0 -ℤ types.SCALE) ≤ℤ iuy × iuy ≤ℤ types.SCALE
+        × (pos 0 -ℤ types.SCALE) ≤ℤ ivx × ivx ≤ℤ types.SCALE
+        × (pos 0 -ℤ types.SCALE) ≤ℤ ivy × ivy ≤ℤ types.SCALE
+        × (pos 0 -ℤ types.SCALE) ≤ℤ ref_nx × ref_nx ≤ℤ types.SCALE
+        × (pos 0 -ℤ types.SCALE) ≤ℤ ref_ny × ref_ny ≤ℤ types.SCALE
+    }
+    ensures {
+        (pos 0 -ℤ pos 200000000) ≤ℤ result.0 × result.0 ≤ℤ pos 200000000
+        × (pos 0 -ℤ pos 200000000) ≤ℤ result.1 × result.1 ≤ℤ pos 200000000
+        × (pos 0 -ℤ pos 200000000) ≤ℤ result.2 × result.2 ≤ℤ pos 200000000
+        × (pos 0 -ℤ pos 200000000) ≤ℤ result.3 × result.3 ≤ℤ pos 200000000
+    }
+{
+    let du = fp_mul_unit(iux, ref_nx) + fp_mul_unit(iuy, ref_ny);
+    let dv = fp_mul_unit(ivx, ref_nx) + fp_mul_unit(ivy, ref_ny);
+
+    if abs_i64(du) >= abs_i64(dv) {
+        let ex = fp_mul_unit(inc_hy, ivx);
+        let ey = fp_mul_unit(inc_hy, ivy);
+        let dx_f = fp_mul_unit(inc_hx, iux);
+        let dy_f = fp_mul_unit(inc_hx, iuy);
+        if du > 0 {
+            let fcx = inc_rx - dx_f;
+            let fcy = inc_ry - dy_f;
+            (fcx + ex, fcy + ey, fcx - ex, fcy - ey)
+        } else {
+            let fcx = inc_rx + dx_f;
+            let fcy = inc_ry + dy_f;
+            (fcx + ex, fcy + ey, fcx - ex, fcy - ey)
+        }
+    } else {
+        let ex = fp_mul_unit(inc_hx, iux);
+        let ey = fp_mul_unit(inc_hx, iuy);
+        let dx_f = fp_mul_unit(inc_hy, ivx);
+        let dy_f = fp_mul_unit(inc_hy, ivy);
+        if dv > 0 {
+            let fcx = inc_rx - dx_f;
+            let fcy = inc_ry - dy_f;
+            (fcx + ex, fcy + ey, fcx - ex, fcy - ey)
+        } else {
+            let fcx = inc_rx + dx_f;
+            let fcy = inc_ry + dy_f;
+            (fcx + ex, fcy + ey, fcx - ex, fcy - ey)
+        }
+    }
+}
+
+/// Clip incident OBB face against reference side planes and emit up to 2 manifold contacts.
+#[total]
+fn clip_and_emit_obb_manifold(
+    id_a: usize,
+    a: Body,
+    va: VelState,
+    id_b: usize,
+    b: Body,
+    vb: VelState,
+    best_nx: i64,
+    best_ny: i64,
+    min_ov: i64,
+    ref_x: i64,
+    ref_y: i64,
+    ref_nx: i64,
+    ref_ny: i64,
+    ref_depth: i64,
+    ref_side: i64,
+    inc_rx: i64,
+    inc_ry: i64,
+    inc_hx: i64,
+    inc_hy: i64,
+    iux: i64,
+    iuy: i64,
+    ivx: i64,
+    ivy: i64,
+    contacts: &mut Vec<Contact>,
+)
+    requires {
+        (pos 0 -ℤ types.SCALE) ≤ℤ best_nx × best_nx ≤ℤ types.SCALE
+        × (pos 0 -ℤ types.SCALE) ≤ℤ best_ny × best_ny ≤ℤ types.SCALE
+        × pos 0 ≤ℤ ref_x × ref_x ≤ℤ types.ARENA_W
+        × pos 0 ≤ℤ ref_y × ref_y ≤ℤ types.ARENA_H
+        × (pos 0 -ℤ types.SCALE) ≤ℤ ref_nx × ref_nx ≤ℤ types.SCALE
+        × (pos 0 -ℤ types.SCALE) ≤ℤ ref_ny × ref_ny ≤ℤ types.SCALE
+        × pos 0 ≤ℤ ref_depth × ref_depth ≤ℤ types.MAX_EXTENT
+        × pos 0 ≤ℤ ref_side × ref_side ≤ℤ types.MAX_EXTENT
+        × (pos 0 -ℤ types.ARENA_W) ≤ℤ inc_rx × inc_rx ≤ℤ types.ARENA_W
+        × (pos 0 -ℤ types.ARENA_H) ≤ℤ inc_ry × inc_ry ≤ℤ types.ARENA_H
+        × pos 0 ≤ℤ inc_hx × inc_hx ≤ℤ types.MAX_EXTENT
+        × pos 0 ≤ℤ inc_hy × inc_hy ≤ℤ types.MAX_EXTENT
+        × (pos 0 -ℤ types.SCALE) ≤ℤ iux × iux ≤ℤ types.SCALE
+        × (pos 0 -ℤ types.SCALE) ≤ℤ iuy × iuy ≤ℤ types.SCALE
+        × (pos 0 -ℤ types.SCALE) ≤ℤ ivx × ivx ≤ℤ types.SCALE
+        × (pos 0 -ℤ types.SCALE) ≤ℤ ivy × ivy ≤ℤ types.SCALE
+    }
+{
+    let (v0x, v0y, v1x, v1y) = select_incident_edge(
+        inc_rx, inc_ry, inc_hx, inc_hy, iux, iuy, ivx, ivy, ref_nx, ref_ny,
+    );
 
     let side_nx = -ref_ny;
     let side_ny = ref_nx;
@@ -1139,14 +1372,11 @@ fn emit_box_box(
     let fric = combine_friction(a.friction, b.friction);
     let rest = combine_restitution(a.restitution, b.restitution);
 
-    let pts_x: [i64; 2] = [q0x, q1x];
-    let pts_y: [i64; 2] = [q0y, q1y];
-
     let mut emitted: usize = 0;
     let mut k: usize = 0;
     while k < c2 && k < 2 {
-        let prx = pts_x[k];
-        let pry = pts_y[k];
+        let prx = if k == 0 { q0x } else { q1x };
+        let pry = if k == 0 { q0y } else { q1y };
         let sep = fp_mul_clamped(prx, ref_nx) + fp_mul_clamped(pry, ref_ny) - ref_depth;
         if sep <= 0 {
             let pen = -sep;
@@ -1239,8 +1469,8 @@ fn solve_contact_velocity(c: &mut Contact, vels: &mut [VelState]) {
             c.acc_jn = new_jn;
 
             if djn != 0 {
-                let jx = -fp_mul(djn, nx);
-                let jy = -fp_mul(djn, ny);
+                let jx = -fp_mul_unit(djn, nx);
+                let jy = -fp_mul_unit(djn, ny);
                 avx = clamp_i64(avx + fp_mul(jx, inv_ma), -MAX_VEL, MAX_VEL);
                 avy = clamp_i64(avy + fp_mul(jy, inv_ma), -MAX_VEL, MAX_VEL);
                 let torque = clamp_i64(fp_mul(rax, jy) - fp_mul(ray, jx), -FP_BOUND, FP_BOUND);
@@ -1255,14 +1485,14 @@ fn solve_contact_velocity(c: &mut Contact, vels: &mut [VelState]) {
             let vt = -(fp_mul_clamped(vax, tx) + fp_mul_clamped(vay, ty));
             let num_t = clamp_i64(-vt, -MAX_IMPULSE, MAX_IMPULSE);
             let djt_raw = clamp_i64(fp_mul(num_t, c.eff_mass_t), -MAX_IMPULSE, MAX_IMPULSE);
-            let max_jt = fp_mul(c.friction, c.acc_jn);
+            let max_jt = fp_mul_unit(c.acc_jn, c.friction);
             let new_jt = clamp_i64(c.acc_jt + djt_raw, -max_jt, max_jt);
             let djt = new_jt - c.acc_jt;
             c.acc_jt = new_jt;
 
             if djt != 0 {
-                let jtx = -fp_mul(djt, tx);
-                let jty = -fp_mul(djt, ty);
+                let jtx = -fp_mul_unit(djt, tx);
+                let jty = -fp_mul_unit(djt, ty);
                 avx = clamp_i64(avx + fp_mul(jtx, inv_ma), -MAX_VEL, MAX_VEL);
                 avy = clamp_i64(avy + fp_mul(jty, inv_ma), -MAX_VEL, MAX_VEL);
                 let torque = clamp_i64(fp_mul(rax, jty) - fp_mul(ray, jtx), -FP_BOUND, FP_BOUND);
@@ -1300,8 +1530,8 @@ fn solve_contact_velocity(c: &mut Contact, vels: &mut [VelState]) {
         c.acc_jn = new_jn;
 
         if djn != 0 {
-            let jx = fp_mul(djn, nx);
-            let jy = fp_mul(djn, ny);
+            let jx = fp_mul_unit(djn, nx);
+            let jy = fp_mul_unit(djn, ny);
             if inv_ma > 0 || inv_ia > 0 {
                 avx = clamp_i64(avx - fp_mul(jx, inv_ma), -MAX_VEL, MAX_VEL);
                 avy = clamp_i64(avy - fp_mul(jy, inv_ma), -MAX_VEL, MAX_VEL);
@@ -1325,14 +1555,14 @@ fn solve_contact_velocity(c: &mut Contact, vels: &mut [VelState]) {
         let vt = fp_mul_clamped(rvx, tx) + fp_mul_clamped(rvy, ty);
         let num_t = clamp_i64(-vt, -MAX_IMPULSE, MAX_IMPULSE);
         let djt_raw = clamp_i64(fp_mul(num_t, c.eff_mass_t), -MAX_IMPULSE, MAX_IMPULSE);
-        let max_jt = fp_mul(c.friction, c.acc_jn);
+        let max_jt = fp_mul_unit(c.acc_jn, c.friction);
         let new_jt = clamp_i64(c.acc_jt + djt_raw, -max_jt, max_jt);
         let djt = new_jt - c.acc_jt;
         c.acc_jt = new_jt;
 
         if djt != 0 {
-            let jtx = fp_mul(djt, tx);
-            let jty = fp_mul(djt, ty);
+            let jtx = fp_mul_unit(djt, tx);
+            let jty = fp_mul_unit(djt, ty);
             if inv_ma > 0 || inv_ia > 0 {
                 avx = clamp_i64(avx - fp_mul(jtx, inv_ma), -MAX_VEL, MAX_VEL);
                 avy = clamp_i64(avy - fp_mul(jty, inv_ma), -MAX_VEL, MAX_VEL);
@@ -1416,6 +1646,7 @@ fn solve_contact_position(c: &Contact, bodies: &mut [Body]) {
 
 /// Check AABB overlap between two cells `[start_a..end_a]` and `[start_b..end_b]`
 /// in sequentially-packed `sorted_entries` with hoisted slice bounds checks.
+#[total]
 #[total]
 fn check_neighbor_cell_pairs(
     start_a: usize,
@@ -1620,7 +1851,6 @@ impl World {
         if n == 0 {
             return;
         }
-
         if self.cell_counts.len() < GRID_CELLS
             || self.cell_starts.len() < GRID_CELLS
             || self.cell_cursor.len() < GRID_CELLS
@@ -1632,401 +1862,648 @@ impl World {
             return;
         }
 
-        // 1. Integrate + build `BodyCache` + build `vel_buf` + emit pre-initialized wall contacts.
         self.contacts.clear();
-        let mut cnt_le_4: usize = 0;
-        let mut cnt_le_5: usize = 0;
-        let mut cnt_le_8: usize = 0;
-        let mut cnt_le_16: usize = 0;
-
-        let mut i: usize = 0;
-        while i < n {
-            let updated = self.bodies[i].integrate(self.gx, self.gy);
-            self.bodies[i] = updated;
-            let bc = compute_body_cache(updated);
-            self.cache[i] = bc;
-            let vs = VelState {
-                vx: updated.vx,
-                vy: updated.vy,
-                w_rad: fp_mul(updated.omega, TWO_PI_Q16),
-                inv_m: updated.inv_mass,
-                inv_i: updated.inv_inertia,
-                dirty: 0,
-            };
-            self.vel_buf[i] = vs;
-
-            if bc.min_x < 0 || bc.max_x > ARENA_W || bc.min_y < 0 || bc.max_y > ARENA_H {
-                emit_wall_contacts(i, updated, vs, bc, &mut self.contacts);
-            }
-
-            let m_ext = if bc.ext_x >= bc.ext_y { bc.ext_x } else { bc.ext_y };
-            if m_ext <= 262144 {
-                cnt_le_4 += 1;
-                cnt_le_5 += 1;
-                cnt_le_8 += 1;
-                cnt_le_16 += 1;
-            } else if m_ext <= 327680 {
-                cnt_le_5 += 1;
-                cnt_le_8 += 1;
-                cnt_le_16 += 1;
-            } else if m_ext <= 524288 {
-                cnt_le_8 += 1;
-                cnt_le_16 += 1;
-            } else if m_ext <= 1048576 {
-                cnt_le_16 += 1;
-            }
-            i += 1;
-        }
-
-        // Pick finest grid cell size covering >= 90% of bodies; outliers go into `large_ids`.
-        let thresh_90 = (n * 9) / 10;
-        let (mode, dim, half_cell): (u8, usize, i64) = if cnt_le_4 >= thresh_90 {
-            (0, 128, 262144)
-        } else if cnt_le_5 >= thresh_90 {
-            (1, 100, 327680)
-        } else if cnt_le_8 >= thresh_90 {
-            (2, 64, 524288)
-        } else if cnt_le_16 >= thresh_90 {
-            (3, 32, 1048576)
-        } else {
-            (4, 16, 2097152)
-        };
+        let (mode, dim, half_cell) = step_integrate_phase(
+            &mut self.bodies,
+            &mut self.cache,
+            &mut self.vel_buf,
+            &mut self.contacts,
+            self.gx,
+            self.gy,
+        );
         let num_cells = dim * dim;
 
-        // 2. Clear active grid counts & partition into grid bodies vs `large_ids`.
-        let mut c: usize = 0;
-        while c < num_cells && c < GRID_CELLS {
-            self.cell_counts[c] = 0;
-            c += 1;
-        }
+        step_clear_grid(&mut self.cell_counts, num_cells);
         self.large_ids.clear();
+        step_count_grid(
+            &self.bodies,
+            &self.cache,
+            &mut self.cell_counts,
+            &mut self.large_ids,
+            mode,
+            dim,
+            half_cell,
+        );
+        step_prefix_sum(
+            &self.cell_counts,
+            &mut self.cell_starts,
+            &mut self.cell_cursor,
+            num_cells,
+            n,
+        );
+        step_scatter_grid(
+            &self.bodies,
+            &self.cache,
+            &mut self.cell_cursor,
+            &mut self.sorted_ids,
+            &mut self.sorted_entries,
+            mode,
+            dim,
+            half_cell,
+        );
 
-        i = 0;
-        while i < n {
-            let bc = self.cache[i];
-            if bc.ext_x > half_cell || bc.ext_y > half_cell {
-                self.large_ids.push(i);
-            } else {
-                let b = self.bodies[i];
-                let cx = cell_coord_mode(b.x, mode, dim);
-                let cy = cell_coord_mode(b.y, mode, dim);
-                let idx = cy * dim + cx;
-                if idx < GRID_CELLS && self.cell_counts[idx] < n {
-                    self.cell_counts[idx] += 1;
+        step_broadphase_grid(
+            dim,
+            &self.cell_starts,
+            &self.cell_cursor,
+            &self.sorted_entries,
+            &self.bodies,
+            &self.vel_buf,
+            &self.cache,
+            &mut self.contacts,
+        );
+        step_broadphase_large(
+            &self.large_ids,
+            dim,
+            mode,
+            half_cell,
+            &self.cell_starts,
+            &self.cell_cursor,
+            &self.sorted_entries,
+            &self.bodies,
+            &self.vel_buf,
+            &self.cache,
+            &mut self.contacts,
+        );
+
+        step_solve_velocity(&mut self.contacts, &mut self.vel_buf, self.solver_iters);
+        step_writeback_vel(&mut self.bodies, &self.vel_buf);
+        step_solve_positions(&self.contacts, &mut self.bodies);
+        step_contain_all(&mut self.bodies, &self.cache);
+    }
+}
+
+#[total]
+fn step_integrate_phase(
+    bodies: &mut [Body],
+    cache: &mut [BodyCache],
+    vel_buf: &mut [VelState],
+    contacts: &mut Vec<Contact>,
+    gx: i64,
+    gy: i64,
+) -> (u8, usize, i64)
+    requires {
+        (pos 0 -ℤ pos 6553600) ≤ℤ gx × gx ≤ℤ pos 6553600
+        × (pos 0 -ℤ pos 6553600) ≤ℤ gy × gy ≤ℤ pos 6553600
+    }
+    ensures { 1 ≤ result.1 × result.1 ≤ specs.GRID_DIM × pos 0 ≤ℤ result.2 × result.2 ≤ℤ pos 2097152 }
+{
+    let n = bodies.len();
+    if cache.len() < n || vel_buf.len() < n {
+        return (2, 64, 524288);
+    }
+    let mut cnt_le_4: usize = 0;
+    let mut cnt_le_5: usize = 0;
+    let mut cnt_le_8: usize = 0;
+    let mut cnt_le_16: usize = 0;
+
+    let mut i: usize = 0;
+    while i < n {
+        let updated = bodies[i].integrate(gx, gy);
+        bodies[i] = updated;
+        let bc = compute_body_cache(updated);
+        cache[i] = bc;
+        let vs = VelState {
+            vx: updated.vx,
+            vy: updated.vy,
+            w_rad: clamp_i64(fp_mul(updated.omega, TWO_PI_Q16), -MAX_OMEGA_RAD, MAX_OMEGA_RAD),
+            inv_m: updated.inv_mass,
+            inv_i: updated.inv_inertia,
+            dirty: 0,
+        };
+        vel_buf[i] = vs;
+
+        if bc.min_x < 0 || bc.max_x > ARENA_W || bc.min_y < 0 || bc.max_y > ARENA_H {
+            emit_wall_contacts(i, updated, vs, bc, contacts);
+        }
+
+        let m_ext = if bc.ext_x >= bc.ext_y { bc.ext_x } else { bc.ext_y };
+        if m_ext <= 262144 {
+            if cnt_le_4 < n { cnt_le_4 += 1; }
+            if cnt_le_5 < n { cnt_le_5 += 1; }
+            if cnt_le_8 < n { cnt_le_8 += 1; }
+            if cnt_le_16 < n { cnt_le_16 += 1; }
+        } else if m_ext <= 327680 {
+            if cnt_le_5 < n { cnt_le_5 += 1; }
+            if cnt_le_8 < n { cnt_le_8 += 1; }
+            if cnt_le_16 < n { cnt_le_16 += 1; }
+        } else if m_ext <= 524288 {
+            if cnt_le_8 < n { cnt_le_8 += 1; }
+            if cnt_le_16 < n { cnt_le_16 += 1; }
+        } else if m_ext <= 1048576 {
+            if cnt_le_16 < n { cnt_le_16 += 1; }
+        }
+        i += 1;
+    }
+
+    let thresh_90 = n - (n / 10);
+    if cnt_le_4 >= thresh_90 {
+        (0, 128, 262144)
+    } else if cnt_le_5 >= thresh_90 {
+        (1, 100, 327680)
+    } else if cnt_le_8 >= thresh_90 {
+        (2, 64, 524288)
+    } else if cnt_le_16 >= thresh_90 {
+        (3, 32, 1048576)
+    } else {
+        (4, 16, 2097152)
+    }
+}
+
+#[total]
+fn step_clear_grid(cell_counts: &mut [usize], num_cells: usize) {
+    let lim = if num_cells < cell_counts.len() { num_cells } else { cell_counts.len() };
+    let mut c: usize = 0;
+    while c < lim {
+        cell_counts[c] = 0;
+        c += 1;
+    }
+}
+
+#[total]
+fn step_count_grid(
+    bodies: &[Body],
+    cache: &[BodyCache],
+    cell_counts: &mut [usize],
+    large_ids: &mut Vec<usize>,
+    mode: u8,
+    dim: usize,
+    half_cell: i64,
+)
+    requires { 1 ≤ dim × dim ≤ specs.GRID_DIM }
+{
+    let n = bodies.len();
+    if cache.len() < n {
+        return;
+    }
+    let clen = cell_counts.len();
+    let mut i: usize = 0;
+    while i < n {
+        let bc = cache[i];
+        if bc.ext_x > half_cell || bc.ext_y > half_cell {
+            large_ids.push(i);
+        } else {
+            let b = bodies[i];
+            let cx = cell_coord_mode(b.x, mode, dim);
+            let cy = cell_coord_mode(b.y, mode, dim);
+            let idx = cy * dim + cx;
+            if idx < clen && cell_counts[idx] < n {
+                cell_counts[idx] += 1;
+            }
+        }
+        i += 1;
+    }
+}
+
+#[total]
+fn step_prefix_sum(
+    cell_counts: &[usize],
+    cell_starts: &mut [usize],
+    cell_cursor: &mut [usize],
+    num_cells: usize,
+    n: usize,
+) {
+    let l1 = if cell_counts.len() < cell_starts.len() { cell_counts.len() } else { cell_starts.len() };
+    let l2 = if l1 < cell_cursor.len() { l1 } else { cell_cursor.len() };
+    let lim = if num_cells < l2 { num_cells } else { l2 };
+    let mut acc: usize = 0;
+    let mut c: usize = 0;
+    while c < lim {
+        cell_starts[c] = acc;
+        cell_cursor[c] = acc;
+        let cnt = cell_counts[c];
+        if cnt <= n && acc <= n - cnt {
+            acc += cnt;
+        }
+        c += 1;
+    }
+}
+
+#[total]
+fn step_scatter_grid(
+    bodies: &[Body],
+    cache: &[BodyCache],
+    cell_cursor: &mut [usize],
+    sorted_ids: &mut [usize],
+    sorted_entries: &mut [SortedEntry],
+    mode: u8,
+    dim: usize,
+    half_cell: i64,
+)
+    requires { 1 ≤ dim × dim ≤ specs.GRID_DIM }
+{
+    let n = bodies.len();
+    if cache.len() < n || sorted_ids.len() < n || sorted_entries.len() < n {
+        return;
+    }
+    let clen = cell_cursor.len();
+    let mut i: usize = 0;
+    while i < n {
+        let bc = cache[i];
+        if bc.ext_x <= half_cell && bc.ext_y <= half_cell {
+            let b = bodies[i];
+            let cx = cell_coord_mode(b.x, mode, dim);
+            let cy = cell_coord_mode(b.y, mode, dim);
+            let idx = cy * dim + cx;
+            if idx < clen {
+                let pos = cell_cursor[idx];
+                if pos < n {
+                    sorted_ids[pos] = i;
+                    sorted_entries[pos] = SortedEntry {
+                        id: i,
+                        min_x: bc.min_x,
+                        max_x: bc.max_x,
+                        min_y: bc.min_y,
+                        max_y: bc.max_y,
+                    };
+                    cell_cursor[idx] = pos + 1;
                 }
             }
-            i += 1;
         }
+        i += 1;
+    }
+}
 
-        // Prefix sum over active cells.
-        let mut acc: usize = 0;
-        c = 0;
-        while c < num_cells && c < GRID_CELLS {
-            self.cell_starts[c] = acc;
-            self.cell_cursor[c] = acc;
-            let cnt = self.cell_counts[c];
-            if acc <= n - cnt {
-                acc += cnt;
-            }
-            c += 1;
-        }
-
-        // Scatter grid bodies into sequential `sorted_entries` (and `sorted_ids`).
-        i = 0;
-        while i < n {
-            let bc = self.cache[i];
-            if bc.ext_x <= half_cell && bc.ext_y <= half_cell {
-                let b = self.bodies[i];
-                let cx = cell_coord_mode(b.x, mode, dim);
-                let cy = cell_coord_mode(b.y, mode, dim);
-                let idx = cy * dim + cx;
-                if idx < GRID_CELLS {
-                    let pos = self.cell_cursor[idx];
-                    if pos < n {
-                        self.sorted_ids[pos] = i;
-                        self.sorted_entries[pos] = SortedEntry {
-                            id: i,
-                            min_x: bc.min_x,
-                            max_x: bc.max_x,
-                            min_y: bc.min_y,
-                            max_y: bc.max_y,
-                        };
-                        self.cell_cursor[idx] = pos + 1;
+#[total]
+fn check_self_cell_pairs(
+    start_a: usize,
+    end_a: usize,
+    sorted_entries: &[SortedEntry],
+    bodies: &[Body],
+    vels: &[VelState],
+    cache: &[BodyCache],
+    contacts: &mut Vec<Contact>,
+) {
+    let slen = sorted_entries.len();
+    let n = bodies.len();
+    if end_a > slen || cache.len() < n || vels.len() < n {
+        return;
+    }
+    let mut pa = start_a;
+    while pa < end_a {
+        let ea = sorted_entries[pa];
+        let mut pb = pa + 1;
+        while pb < end_a {
+            let eb = sorted_entries[pb];
+            if ea.max_x >= eb.min_x
+                && eb.max_x >= ea.min_x
+                && ea.max_y >= eb.min_y
+                && eb.max_y >= ea.min_y
+            {
+                let id_a = ea.id;
+                let id_b = eb.id;
+                if id_a < n && id_b < n {
+                    if id_a < id_b {
+                        emit_pair_contacts(
+                            id_a, bodies[id_a], vels[id_a], cache[id_a],
+                            id_b, bodies[id_b], vels[id_b], cache[id_b],
+                            contacts,
+                        );
+                    } else {
+                        emit_pair_contacts(
+                            id_b, bodies[id_b], vels[id_b], cache[id_b],
+                            id_a, bodies[id_a], vels[id_a], cache[id_a],
+                            contacts,
+                        );
                     }
                 }
             }
-            i += 1;
+            pb += 1;
         }
+        pa += 1;
+    }
+}
 
-        // 3. Narrowphase via 5-cell half-stencil + `large_ids` (pre-initializes contacts on creation).
-        let mut cy: usize = 0;
-        while cy < dim {
-            let row_base = cy * dim;
-            let next_row_base = (cy + 1) * dim;
-            let mut cx: usize = 0;
-            while cx < dim {
-                let c_idx = row_base + cx;
-                if c_idx < GRID_CELLS {
-                    let start_a = self.cell_starts[c_idx];
-                    let end_a = self.cell_cursor[c_idx];
-                    if start_a < end_a {
-                        // (0, 0): self-cell pairs with `pb > pa`
-                        let mut pa = start_a;
-                        while pa < end_a && pa < n {
-                            let ea = self.sorted_entries[pa];
-                            let mut pb = pa + 1;
-                            while pb < end_a && pb < n {
-                                let eb = self.sorted_entries[pb];
-                                if ea.max_x >= eb.min_x
-                                    && eb.max_x >= ea.min_x
-                                    && ea.max_y >= eb.min_y
-                                    && eb.max_y >= ea.min_y
-                                {
-                                    let id_a = ea.id;
-                                    let id_b = eb.id;
-                                    if id_a < n && id_b < n {
-                                        if id_a < id_b {
-                                            emit_pair_contacts(
-                                                id_a, self.bodies[id_a], self.vel_buf[id_a], self.cache[id_a],
-                                                id_b, self.bodies[id_b], self.vel_buf[id_b], self.cache[id_b],
-                                                &mut self.contacts,
-                                            );
-                                        } else {
-                                            emit_pair_contacts(
-                                                id_b, self.bodies[id_b], self.vel_buf[id_b], self.cache[id_b],
-                                                id_a, self.bodies[id_a], self.vel_buf[id_a], self.cache[id_a],
-                                                &mut self.contacts,
-                                            );
-                                        }
-                                    }
-                                }
-                                pb += 1;
+#[total]
+fn step_broadphase_grid(
+    dim: usize,
+    cell_starts: &[usize],
+    cell_cursor: &[usize],
+    sorted_entries: &[SortedEntry],
+    bodies: &[Body],
+    vels: &[VelState],
+    cache: &[BodyCache],
+    contacts: &mut Vec<Contact>,
+)
+    requires { 1 ≤ dim × dim ≤ specs.GRID_DIM }
+{
+    let clen = if cell_starts.len() < cell_cursor.len() { cell_starts.len() } else { cell_cursor.len() };
+    let mut cy: usize = 0;
+    while cy < dim {
+        let row_base = cy * dim;
+        let next_row_base = (cy + 1) * dim;
+        let mut cx: usize = 0;
+        while cx < dim {
+            let c_idx = row_base + cx;
+            if c_idx < clen {
+                let start_a = cell_starts[c_idx];
+                let end_a = cell_cursor[c_idx];
+                if start_a < end_a {
+                    check_self_cell_pairs(start_a, end_a, sorted_entries, bodies, vels, cache, contacts);
+
+                    if cx + 1 < dim {
+                        let n_idx = c_idx + 1;
+                        if n_idx < clen {
+                            let sb = cell_starts[n_idx];
+                            let eb = cell_cursor[n_idx];
+                            if sb < eb {
+                                check_neighbor_cell_pairs(start_a, end_a, sb, eb, sorted_entries, bodies, vels, cache, contacts);
                             }
-                            pa += 1;
                         }
-
-                        // (+1, 0)
+                    }
+                    if cy + 1 < dim {
+                        if cx > 0 {
+                            let n_idx = next_row_base + (cx - 1);
+                            if n_idx < clen {
+                                let sb = cell_starts[n_idx];
+                                let eb = cell_cursor[n_idx];
+                                if sb < eb {
+                                    check_neighbor_cell_pairs(start_a, end_a, sb, eb, sorted_entries, bodies, vels, cache, contacts);
+                                }
+                            }
+                        }
+                        let n_idx_d = next_row_base + cx;
+                        if n_idx_d < clen {
+                            let sb = cell_starts[n_idx_d];
+                            let eb = cell_cursor[n_idx_d];
+                            if sb < eb {
+                                check_neighbor_cell_pairs(start_a, end_a, sb, eb, sorted_entries, bodies, vels, cache, contacts);
+                            }
+                        }
                         if cx + 1 < dim {
-                            let n_idx = c_idx + 1;
-                            if n_idx < GRID_CELLS {
-                                let sb = self.cell_starts[n_idx];
-                                let eb = self.cell_cursor[n_idx];
+                            let n_idx_dr = next_row_base + (cx + 1);
+                            if n_idx_dr < clen {
+                                let sb = cell_starts[n_idx_dr];
+                                let eb = cell_cursor[n_idx_dr];
                                 if sb < eb {
-                                    check_neighbor_cell_pairs(
-                                        start_a, end_a, sb, eb,
-                                        &self.sorted_entries, &self.bodies, &self.vel_buf, &self.cache,
-                                        &mut self.contacts,
-                                    );
-                                }
-                            }
-                        }
-
-                        // (-1, +1), (0, +1), (+1, +1)
-                        if cy + 1 < dim {
-                            if cx > 0 {
-                                let n_idx = next_row_base + (cx - 1);
-                                if n_idx < GRID_CELLS {
-                                    let sb = self.cell_starts[n_idx];
-                                    let eb = self.cell_cursor[n_idx];
-                                    if sb < eb {
-                                        check_neighbor_cell_pairs(
-                                            start_a, end_a, sb, eb,
-                                            &self.sorted_entries, &self.bodies, &self.vel_buf, &self.cache,
-                                            &mut self.contacts,
-                                        );
-                                    }
-                                }
-                            }
-                            let n_idx_d = next_row_base + cx;
-                            if n_idx_d < GRID_CELLS {
-                                let sb = self.cell_starts[n_idx_d];
-                                let eb = self.cell_cursor[n_idx_d];
-                                if sb < eb {
-                                    check_neighbor_cell_pairs(
-                                        start_a, end_a, sb, eb,
-                                        &self.sorted_entries, &self.bodies, &self.vel_buf, &self.cache,
-                                        &mut self.contacts,
-                                    );
-                                }
-                            }
-                            if cx + 1 < dim {
-                                let n_idx_dr = next_row_base + (cx + 1);
-                                if n_idx_dr < GRID_CELLS {
-                                    let sb = self.cell_starts[n_idx_dr];
-                                    let eb = self.cell_cursor[n_idx_dr];
-                                    if sb < eb {
-                                        check_neighbor_cell_pairs(
-                                            start_a, end_a, sb, eb,
-                                            &self.sorted_entries, &self.bodies, &self.vel_buf, &self.cache,
-                                            &mut self.contacts,
-                                        );
-                                    }
+                                    check_neighbor_cell_pairs(start_a, end_a, sb, eb, sorted_entries, bodies, vels, cache, contacts);
                                 }
                             }
                         }
                     }
                 }
-                cx += 1;
             }
-            cy += 1;
+            cx += 1;
         }
+        cy += 1;
+    }
+}
 
-        // Large-body outliers: test against overlapping grid cells + other large bodies.
-        let large_len = self.large_ids.len();
-        let mut li: usize = 0;
-        while li < large_len {
-            let id_l = self.large_ids[li];
-            if id_l < n {
-                let bl = self.bodies[id_l];
-                let vl = self.vel_buf[id_l];
-                let cl = self.cache[id_l];
+#[total]
+fn check_large_vs_cell(
+    id_l: usize,
+    bl: Body,
+    vl: VelState,
+    cl: BodyCache,
+    sb: usize,
+    eb: usize,
+    sorted_entries: &[SortedEntry],
+    bodies: &[Body],
+    vels: &[VelState],
+    cache: &[BodyCache],
+    contacts: &mut Vec<Contact>,
+) {
+    let slen = sorted_entries.len();
+    let n = bodies.len();
+    if eb > slen || cache.len() < n || vels.len() < n {
+        return;
+    }
+    let mut pb = sb;
+    while pb < eb {
+        let entry = sorted_entries[pb];
+        if cl.max_x >= entry.min_x
+            && entry.max_x >= cl.min_x
+            && cl.max_y >= entry.min_y
+            && entry.max_y >= cl.min_y
+        {
+            let id_b = entry.id;
+            if id_b < n {
+                if id_l < id_b {
+                    emit_pair_contacts(
+                        id_l, bl, vl, cl,
+                        id_b, bodies[id_b], vels[id_b], cache[id_b],
+                        contacts,
+                    );
+                } else {
+                    emit_pair_contacts(
+                        id_b, bodies[id_b], vels[id_b], cache[id_b],
+                        id_l, bl, vl, cl,
+                        contacts,
+                    );
+                }
+            }
+        }
+        pb += 1;
+    }
+}
 
-                let mut lj = li + 1;
-                while lj < large_len {
-                    let id_o = self.large_ids[lj];
-                    if id_o < n {
-                        let co = self.cache[id_o];
-                        if cl.max_x >= co.min_x && co.max_x >= cl.min_x && cl.max_y >= co.min_y && co.max_y >= cl.min_y {
-                            if id_l < id_o {
-                                emit_pair_contacts(
-                                    id_l, bl, vl, cl,
-                                    id_o, self.bodies[id_o], self.vel_buf[id_o], co,
-                                    &mut self.contacts,
-                                );
-                            } else {
-                                emit_pair_contacts(
-                                    id_o, self.bodies[id_o], self.vel_buf[id_o], co,
-                                    id_l, bl, vl, cl,
-                                    &mut self.contacts,
-                                );
-                            }
+#[total]
+fn check_large_vs_grid(
+    id_l: usize,
+    bl: Body,
+    vl: VelState,
+    cl: BodyCache,
+    dim: usize,
+    mode: u8,
+    half_cell: i64,
+    cell_starts: &[usize],
+    cell_cursor: &[usize],
+    sorted_entries: &[SortedEntry],
+    bodies: &[Body],
+    vels: &[VelState],
+    cache: &[BodyCache],
+    contacts: &mut Vec<Contact>,
+)
+    requires { 1 ≤ dim × dim ≤ specs.GRID_DIM × pos 0 ≤ℤ half_cell × half_cell ≤ℤ pos 2097152 }
+{
+    let clen = if cell_starts.len() < cell_cursor.len() { cell_starts.len() } else { cell_cursor.len() };
+    let gx_min = cell_coord_mode(cl.min_x - half_cell, mode, dim);
+    let gx_max = cell_coord_mode(cl.max_x + half_cell, mode, dim);
+    let gy_min = cell_coord_mode(cl.min_y - half_cell, mode, dim);
+    let gy_max = cell_coord_mode(cl.max_y + half_cell, mode, dim);
+    if gx_max >= dim || gy_max >= dim {
+        return;
+    }
+
+    let mut gy_c = gy_min;
+    while gy_c <= gy_max {
+        let mut gx_c = gx_min;
+        while gx_c <= gx_max {
+            let cell_id = gy_c * dim + gx_c;
+            if cell_id < clen {
+                let sb = cell_starts[cell_id];
+                let eb = cell_cursor[cell_id];
+                if sb < eb {
+                    check_large_vs_cell(id_l, bl, vl, cl, sb, eb, sorted_entries, bodies, vels, cache, contacts);
+                }
+            }
+            gx_c += 1;
+        }
+        gy_c += 1;
+    }
+}
+
+#[total]
+fn step_broadphase_large(
+    large_ids: &[usize],
+    dim: usize,
+    mode: u8,
+    half_cell: i64,
+    cell_starts: &[usize],
+    cell_cursor: &[usize],
+    sorted_entries: &[SortedEntry],
+    bodies: &[Body],
+    vels: &[VelState],
+    cache: &[BodyCache],
+    contacts: &mut Vec<Contact>,
+)
+    requires { 1 ≤ dim × dim ≤ specs.GRID_DIM × pos 0 ≤ℤ half_cell × half_cell ≤ℤ pos 2097152 }
+{
+    let n = bodies.len();
+    if cache.len() < n || vels.len() < n {
+        return;
+    }
+    let large_len = large_ids.len();
+    let mut li: usize = 0;
+    while li < large_len {
+        let id_l = large_ids[li];
+        if id_l < n {
+            let bl = bodies[id_l];
+            let vl = vels[id_l];
+            let cl = cache[id_l];
+
+            let mut lj = li + 1;
+            while lj < large_len {
+                let id_o = large_ids[lj];
+                if id_o < n {
+                    let co = cache[id_o];
+                    if cl.max_x >= co.min_x && co.max_x >= cl.min_x && cl.max_y >= co.min_y && co.max_y >= cl.min_y {
+                        if id_l < id_o {
+                            emit_pair_contacts(
+                                id_l, bl, vl, cl,
+                                id_o, bodies[id_o], vels[id_o], co,
+                                contacts,
+                            );
+                        } else {
+                            emit_pair_contacts(
+                                id_o, bodies[id_o], vels[id_o], co,
+                                id_l, bl, vl, cl,
+                                contacts,
+                            );
                         }
                     }
-                    lj += 1;
                 }
-
-                let gx_min = cell_coord_mode(cl.min_x - half_cell, mode, dim);
-                let gx_max = cell_coord_mode(cl.max_x + half_cell, mode, dim);
-                let gy_min = cell_coord_mode(cl.min_y - half_cell, mode, dim);
-                let gy_max = cell_coord_mode(cl.max_y + half_cell, mode, dim);
-
-                let mut gy_c = gy_min;
-                while gy_c <= gy_max {
-                    let mut gx_c = gx_min;
-                    while gx_c <= gx_max {
-                        let cell_id = gy_c * dim + gx_c;
-                        if cell_id < GRID_CELLS {
-                            let sb = self.cell_starts[cell_id];
-                            let eb = self.cell_cursor[cell_id];
-                            let mut pb = sb;
-                            while pb < eb && pb < n {
-                                let entry = self.sorted_entries[pb];
-                                if cl.max_x >= entry.min_x
-                                    && entry.max_x >= cl.min_x
-                                    && cl.max_y >= entry.min_y
-                                    && entry.max_y >= cl.min_y
-                                {
-                                    let id_b = entry.id;
-                                    if id_b < n {
-                                        if id_l < id_b {
-                                            emit_pair_contacts(
-                                                id_l, bl, vl, cl,
-                                                id_b, self.bodies[id_b], self.vel_buf[id_b], self.cache[id_b],
-                                                &mut self.contacts,
-                                            );
-                                        } else {
-                                            emit_pair_contacts(
-                                                id_b, self.bodies[id_b], self.vel_buf[id_b], self.cache[id_b],
-                                                id_l, bl, vl, cl,
-                                                &mut self.contacts,
-                                            );
-                                        }
-                                    }
-                                }
-                                pb += 1;
-                            }
-                        }
-                        gx_c += 1;
-                    }
-                    gy_c += 1;
-                }
+                lj += 1;
             }
-            li += 1;
-        }
 
-        // 4. Symmetric Gauss-Seidel Sequential Impulse velocity solver on L2-resident `vel_buf`.
-        let num_contacts = self.contacts.len();
-        let mut iter: usize = 0;
-        while iter < self.solver_iters {
-            if (iter & 1) == 0 {
-                let mut ci: usize = 0;
-                while ci < num_contacts {
-                    solve_contact_velocity(&mut self.contacts[ci], &mut self.vel_buf);
-                    ci += 1;
-                }
-            } else {
-                let mut ci: usize = num_contacts;
-                while ci > 0 {
-                    ci -= 1;
-                    solve_contact_velocity(&mut self.contacts[ci], &mut self.vel_buf);
-                }
-            }
-            iter += 1;
+            check_large_vs_grid(
+                id_l, bl, vl, cl, dim, mode, half_cell,
+                cell_starts, cell_cursor, sorted_entries, bodies, vels, cache, contacts,
+            );
         }
+        li += 1;
+    }
+}
 
-        // Write back only dirty velocities from `vel_buf` into `bodies`.
-        i = 0;
-        while i < n {
-            let vs = self.vel_buf[i];
-            if vs.dirty != 0 {
-                let b = self.bodies[i];
-                let nvx = clamp_i64(vs.vx, -MAX_VEL, MAX_VEL);
-                let nvy = clamp_i64(vs.vy, -MAX_VEL, MAX_VEL);
-                let nomega = clamp_i64(fp_mul(vs.w_rad, INV_TWO_PI_Q16), -MAX_OMEGA, MAX_OMEGA);
-                self.bodies[i] = Body {
+#[total]
+fn solve_velocity_forward(contacts: &mut [Contact], vel_buf: &mut [VelState]) {
+    let num = contacts.len();
+    let mut ci: usize = 0;
+    while ci < num {
+        solve_contact_velocity(&mut contacts[ci], vel_buf);
+        ci += 1;
+    }
+}
+
+#[total]
+fn solve_velocity_backward(contacts: &mut [Contact], vel_buf: &mut [VelState]) {
+    let mut ci: usize = contacts.len();
+    while ci > 0 {
+        ci -= 1;
+        solve_contact_velocity(&mut contacts[ci], vel_buf);
+    }
+}
+
+#[total]
+fn step_solve_velocity(contacts: &mut [Contact], vel_buf: &mut [VelState], solver_iters: usize) {
+    let mut iter: usize = 0;
+    while iter < solver_iters {
+        if (iter & 1) == 0 {
+            solve_velocity_forward(contacts, vel_buf);
+        } else {
+            solve_velocity_backward(contacts, vel_buf);
+        }
+        iter += 1;
+    }
+}
+
+#[total]
+fn step_writeback_vel(bodies: &mut [Body], vel_buf: &[VelState]) {
+    let n = bodies.len();
+    if vel_buf.len() < n {
+        return;
+    }
+    let mut i: usize = 0;
+    while i < n {
+        let vs = vel_buf[i];
+        if vs.dirty != 0 {
+            let b = bodies[i];
+            let nvx = clamp_i64(vs.vx, -MAX_VEL, MAX_VEL);
+            let nvy = clamp_i64(vs.vy, -MAX_VEL, MAX_VEL);
+            let nomega = clamp_i64(fp_mul(vs.w_rad, INV_TWO_PI_Q16), -MAX_OMEGA, MAX_OMEGA);
+            bodies[i] = Body {
+                shape: b.shape,
+                x: b.x, y: b.y,
+                vx: nvx, vy: nvy,
+                angle: b.angle, omega: nomega,
+                hx: b.hx, hy: b.hy,
+                inv_mass: b.inv_mass, inv_inertia: b.inv_inertia,
+                friction: b.friction, restitution: b.restitution,
+            };
+        }
+        i += 1;
+    }
+}
+
+#[total]
+fn step_solve_positions(contacts: &[Contact], bodies: &mut [Body]) {
+    let num = contacts.len();
+    let mut k: usize = 0;
+    while k < num {
+        solve_contact_position(&contacts[k], bodies);
+        k += 1;
+    }
+}
+
+#[total]
+fn step_contain_all(bodies: &mut [Body], cache: &[BodyCache]) {
+    let n = bodies.len();
+    if cache.len() < n {
+        return;
+    }
+    let mut i: usize = 0;
+    while i < n {
+        let b = bodies[i];
+        if b.inv_mass > 0 {
+            let bc = cache[i];
+            let min_x = clamp_i64(bc.ext_x, 0, ARENA_W >> 1);
+            let max_x = ARENA_W - min_x;
+            let min_y = clamp_i64(bc.ext_y, 0, ARENA_H >> 1);
+            let max_y = ARENA_H - min_y;
+            if b.x < min_x || b.x > max_x || b.y < min_y || b.y > max_y {
+                let nx = clamp_i64(b.x, min_x, max_x);
+                let ny = clamp_i64(b.y, min_y, max_y);
+                bodies[i] = Body {
                     shape: b.shape,
-                    x: b.x, y: b.y,
-                    vx: nvx, vy: nvy,
-                    angle: b.angle, omega: nomega,
+                    x: nx, y: ny,
+                    vx: b.vx, vy: b.vy,
+                    angle: b.angle, omega: b.omega,
                     hx: b.hx, hy: b.hy,
                     inv_mass: b.inv_mass, inv_inertia: b.inv_inertia,
                     friction: b.friction, restitution: b.restitution,
                 };
             }
-            i += 1;
         }
-
-        // 5. Gentle slopped positional separation + fast cached-extent arena wall containment.
-        let mut k: usize = 0;
-        while k < num_contacts {
-            solve_contact_position(&self.contacts[k], &mut self.bodies);
-            k += 1;
-        }
-
-        i = 0;
-        while i < n {
-            let b = self.bodies[i];
-            if b.inv_mass > 0 {
-                let bc = self.cache[i];
-                let min_x = clamp_i64(bc.ext_x, 0, ARENA_W >> 1);
-                let max_x = ARENA_W - min_x;
-                let min_y = clamp_i64(bc.ext_y, 0, ARENA_H >> 1);
-                let max_y = ARENA_H - min_y;
-                if b.x < min_x || b.x > max_x || b.y < min_y || b.y > max_y {
-                    let nx = clamp_i64(b.x, min_x, max_x);
-                    let ny = clamp_i64(b.y, min_y, max_y);
-                    self.bodies[i] = Body {
-                        shape: b.shape,
-                        x: nx, y: ny,
-                        vx: b.vx, vy: b.vy,
-                        angle: b.angle, omega: b.omega,
-                        hx: b.hx, hy: b.hy,
-                        inv_mass: b.inv_mass, inv_inertia: b.inv_inertia,
-                        friction: b.friction, restitution: b.restitution,
-                    };
-                }
-            }
-            i += 1;
-        }
+        i += 1;
     }
 }
