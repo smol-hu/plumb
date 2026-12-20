@@ -1,8 +1,16 @@
-# plumb
+<p align="center">
+  <img src="docs/logo.svg" width="96" height="96" alt="plumb logo" />
+</p>
+
+<h1 align="center">plumb</h1>
 
 **A deterministic 2D rigid-body physics engine (rotating boxes, circles, Coulomb friction, box stacking) in pure Q16.16 fixed-point, written in [Rattle](https://github.com/anthropics/rattle) and machine-checked to be free of overflow, division by zero, out-of-bounds access, panics and non-termination.**
 
 Built for rollback netcode, headless simulation and replay verification. The whole CLI (engine, benchmark, JSONL pipe, software renderer) is one static x86-64 Linux binary of about 415 kB.
+
+<p align="center">
+  <img src="docs/plumb_demo.gif" width="460" alt="plumb: 20-row standing OBB pyramid (600 ticks) and 5,000-body funnel cascade" />
+</p>
 
 > Rattle is a research preview released on 2026-12-17. Everything below that says "proved" means "accepted by the Rattle/AnTT toolchain", and rests on [its trusted base](https://github.com/anthropics/rattle/blob/main/rattle/docs/THREAT_MODEL.md). `plumb` is v0.2 and has not been used in a shipped game.
 
@@ -64,6 +72,12 @@ How a step works now: gravity is applied to velocities; contacts are found where
 | `mixed_5000` (5,000 boxes + circles) | 3042.9 µs/step | 2955.6 µs/step | **4498.9 µs/step** | 1.48× slower |
 | `mixed_10000` (10,000 boxes + circles) | 7900.5 µs/step | 7438.7 µs/step | **12190.4 µs/step** | 1.54× slower |
 
+<p align="center">
+  <img src="docs/plumb_vs_box2d.png" width="540" alt="plumb v0.1 verification summary and Box2D v3 benchmark comparison" />
+</p>
+
+*The card above shows the v0.1 build. The numbers below are for v0.2.*
+
 Best of 5 runs each (`./bench/run_bench.sh 5`), single thread, 300 steps, `dt = 1/64 s`, on an Intel(R) Core(TM) i5-10400F CPU @ 2.90GHz under WSL2, Linux 6.18.58.1-microsoft-standard-WSL2. Reproduce with `./bench/run_bench.sh` (see [`bench/README.md`](bench/README.md)). Run-to-run variation on this machine is around 10%. v0.2 is about 10-15% slower than v0.1 here: that is the cost of storing momentum.
 
 With sleeping on in both engines (Box2D with CCD off), on a pyramid that is left at rest for 600 steps:
@@ -92,6 +106,20 @@ Box2D is a complete production engine and it is faster. What `plumb` offers inst
 On determinism: **Box2D v3.1+ is itself deterministic across platforms** (a tested, first-class feature) and has its own snapshot system for rollback. `plumb`'s difference is not "deterministic vs. not".
 
 ## Quick start
+
+### Try the prebuilt static binary (x86-64 Linux / WSL2, AVX2)
+
+```bash
+curl -sSfL https://github.com/smol-hu/plumb/releases/latest/download/plumb-linux-x86_64 -o plumb
+chmod +x plumb
+./plumb stack-test 20 600
+./plumb verify-replay 2000 300
+./plumb bench
+```
+
+> Prebuilt binaries are provided for convenience. To verify the proofs yourself from source, build with Rattle below.
+
+### Build and verify from source
 
 Requires x86-64 Linux (x86-64-v3 / AVX2), Bazelisk (`bazel`), and a bootstrapped [Rattle](https://github.com/anthropics/rattle) checkout at `../rattle/rattle` (see `MODULE.bazel`).
 
