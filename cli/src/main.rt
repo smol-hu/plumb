@@ -20,6 +20,7 @@ USAGE:
   plumb bench [scene] [STEPS]                         Time the scenes of bench/box2d_bench.c (all, pyramid_210, pyramid_820, mixed_5000, mixed_10000)
   plumb verify-replay [N] [STEPS]                     Test snapshot/restore rollback and clean replay by checksum
   plumb stack-test [ROWS] [TICKS]                     Let a box pyramid rest (no wrecking ball) and report how far it drifts
+  plumb momentum-test [N] [TICKS]                     Collide N bodies of mixed mass without gravity and check the total linear momentum every tick
   plumb pipe                                          Text commands on stdin, one JSON object per line on stdout
   plumb render <stack|pyramid|cascade|showcase|N> <F> <W> <H>
                                                       Stream 60fps P6 PPM frames to stdout
@@ -329,6 +330,123 @@ fn cmd_stack_test(args: &[String]) {
     } else {
         println!("RESULT: COLLAPSED");
         std::process::exit(1);
+    }
+}
+
+/// Total linear momentum of all bodies (the engine stores it per body as an integer).
+fn total_momentum(world: &World) -> (i128, i128) {
+    let mut px: i128 = 0;
+    let mut py: i128 = 0;
+    for b in world.bodies.iter() {
+        px += b.px as i128;
+        py += b.py as i128;
+    }
+    (px, py)
+}
+
+/// Bodies of mixed shape and mass fly at each other in the middle of the arena, with no
+/// gravity, no static body, and never near a wall. Nothing outside acts on them, so the total
+/// linear momentum must stay exactly what it was, tick after tick.
+///
+/// The solver part of this is proved (`step_solve_velocity`, `step_warm_start`). This test
+/// runs the whole `World::step`, including the parts the proof does not cover (copying the
+/// state into the solver and back, and moving the bodies).
+fn cmd_momentum_test(args: &[String]) {
+    let n: usize = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(400);
+    let ticks: usize = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(300);
+    if n < 2 || n > 2000 {
+        eprintln!("N must be in 2..=2000");
+        std::process::exit(2);
+    }
+    let mut world = World::new(0, 0, 4);
+    // 1, 2, 3, 4, 0.5, 0.75 and 7 units of mass (inverse masses in Q16.16).
+    let inv_masses: [i64; 7] = [SCALE, SCALE / 2, SCALE / 3, SCALE / 4, 2 * SCALE, (SCALE * 4) / 3, SCALE / 7];
+    let mut seed: u64 = 0x5EED_0F_A_C0FFEE;
+    let side = {
+        let mut k: usize = 1;
+        while k * k < n {
+            k += 1;
+        }
+        k as i64
+    };
+    // A square block of bodies around the centre, at most 300 x 300 units.
+    let pitch = ((300 * SCALE) / side).min(9 * SCALE);
+    let half = (pitch * 4) / 10;
+    let cx = ARENA_W / 2;
+    let cy = ARENA_H / 2;
+    let mut i: usize = 0;
+    while i < n {
+        let col = (i as i64) % side;
+        let row = (i as i64) / side;
+        let x = cx + (col * 2 - side + 1) * pitch / 2;
+        let y = cy + (row * 2 - side + 1) * pitch / 2;
+        let r1 = (lcg_next(&mut seed) >> 33) as i64;
+        let r2 = (lcg_next(&mut seed) >> 33) as i64;
+        let r3 = (lcg_next(&mut seed) >> 33) as i64;
+        // Up to 20 units/s in any direction, plus a pull of up to 10 units/s toward the centre.
+        let vx = ((r1 % 4001) - 2000) * SCALE / 100 - (x - cx) / 15;
+        let vy = ((r2 % 4001) - 2000) * SCALE / 100 - (y - cy) / 15;
+        let inv_mass = inv_masses[(r3 % 7) as usize];
+        let friction = SCALE / 2;
+        let restitution = ((r3 / 7) % 60) * SCALE / 100;
+        if (i & 1) == 0 {
+            let angle = (r3 / 1000) % ANGLE_FULL;
+            world.push(Body::new_box(x, y, vx, vy, angle, half, half, inv_mass, friction, restitution));
+        } else {
+            world.push(Body::new_circle(x, y, vx, vy, half, inv_mass, friction, restitution));
+        }
+        i += 1;
+    }
+
+    let (px0, py0) = total_momentum(&world);
+    let mut max_dev: i128 = 0;
+    let mut first_bad: Option<usize> = None;
+    let mut contact_ticks: usize = 0;
+    let mut contact_points: usize = 0;
+    let mut min_wall_gap: i64 = ARENA_W;
+    let mut t: usize = 0;
+    while t < ticks {
+        world.step();
+        t += 1;
+        let (px, py) = total_momentum(&world);
+        let dev = (px - px0).abs().max((py - py0).abs());
+        if dev > max_dev {
+            max_dev = dev;
+        }
+        if dev != 0 && first_bad.is_none() {
+            first_bad = Some(t);
+        }
+        if world.contact_count() > 0 {
+            contact_ticks += 1;
+            contact_points += world.contact_count();
+        }
+        for b in world.bodies.iter() {
+            let reach = b.hx + b.hy;
+            let gap = (b.x - reach).min(ARENA_W - b.x - reach).min(b.y - reach).min(ARENA_H - b.y - reach);
+            min_wall_gap = min_wall_gap.min(gap);
+        }
+    }
+
+    println!("momentum-test: bodies={} ticks={} dt=1/64, no gravity, 7 different masses, boxes and circles", n, ticks);
+    println!("  total momentum at start   px={} py={} (raw Q16.16 mass x velocity)", px0, py0);
+    println!("  ticks with contacts       {} of {} ({} contact points solved in all)", contact_ticks, ticks, contact_points);
+    println!("  closest any body came to a wall   {} units", fmt_units(min_wall_gap));
+    println!("  largest change of the total       {} (raw units, either axis, any tick)", max_dev);
+    println!("  checksum                  {:016x}", world.checksum());
+    if min_wall_gap <= SCALE {
+        println!("RESULT: INVALID (a body reached a wall, which may take momentum; use fewer ticks)");
+        std::process::exit(2);
+    }
+    if contact_ticks == 0 {
+        println!("RESULT: INVALID (nothing collided)");
+        std::process::exit(2);
+    }
+    match first_bad {
+        None => println!("RESULT: CONSERVED (the total linear momentum was bit-for-bit the same after every tick)"),
+        Some(tick) => {
+            println!("RESULT: NOT CONSERVED (first change at tick {})", tick);
+            std::process::exit(1);
+        }
     }
 }
 
@@ -1612,6 +1730,7 @@ fn main() {
         "bench" => cmd_bench(&args),
         "verify-replay" => cmd_verify_replay(&args),
         "stack-test" => cmd_stack_test(&args),
+        "momentum-test" => cmd_momentum_test(&args),
         "pipe" => cmd_pipe(),
         "render" => cmd_render(&args),
         _ => eprint!("{USAGE}"),
