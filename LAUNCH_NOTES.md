@@ -177,3 +177,39 @@ old solver).
 - "Show HN: plumb – a 2D physics engine whose overflow- and panic-freedom is machine-checked (0 axioms, 0 unsafe)"
 - "I wrote a fixed-point 2D physics engine in Rattle: every step is proved not to overflow, panic or hang. It is 4x slower than Box2D on stacks, and here is exactly what is and isn't proved."
 - "plumb: integer-only 2D rigid bodies for rollback netcode, with a proved snapshot/restore round trip, in a 394 kB static binary"
+
+## 8. v0.2 (branch `v0.2/physics-proofs`)
+
+Sections 1 to 7 describe v0.1. For v0.2 the record is `proofs/VERDICT.txt` on this branch
+(clean build, exit code 0, 0 axioms, 0 `unsafe`; 101 `#[total]` functions, 48 ghost invariants,
+38 `requires` and 102 `ensures` clauses) and the theorems are quoted in `V0.2_NOTES.md`.
+
+Safe to say, with the source of each:
+
+- "Every contact impulse in plumb moves exactly the same integer amount of momentum from one
+  body to the other, and that is machine-checked." Source: `exchange_momentum` contract,
+  `bazel build //core:plumb_core`.
+- "The contact solver is proved to conserve total linear momentum exactly, to the last bit, for
+  any number of bodies, contacts and iterations." Add: between dynamic bodies; walls and static
+  bodies are outside the theorem. Source: `step_solve_velocity` contract.
+- "A whole simulation step is proved to conserve total linear momentum exactly when nothing
+  outside acts: sleeping off, no gravity on that axis, no wall or static body touched in that
+  tick." Source: `World::step` contract `momentum_x` / `momentum_y`.
+- "In a test of 1000 bodies over 400 ticks (284,658 contact points) the total did not change by
+  a single unit." Source: `plumb momentum-test 1000 400`.
+- "Bodies at rest fall asleep; a resting 20-row pyramid then costs 79.0 µs/step instead of
+  439.7 (5.6× less), and 8.2 instead of 458.1 over 6000 ticks." Source: `./bench/run_bench.sh 5`,
+  `plumb stack-test 20 6000 [nosleep]`, i5-10400F under WSL2.
+- "The snapshot/restore theorem covers the sleep state." Source: `snapshot_restore_roundtrip`.
+
+Do not say:
+
+- "plumb conserves momentum" without the conditions. Gravity, walls, static bodies and falling
+  asleep change the total.
+- Anything about angular momentum or energy. Neither is proved; angular momentum is not exact.
+- "Box2D cannot conserve momentum." What can be said: a float engine rounds each body's
+  velocity change separately, so its total is conserved up to rounding, not bit for bit, and
+  no such machine-checked statement exists for it that we know of.
+- That v0.2 is as fast as v0.1. With sleeping off it is about 10-15% slower, and it is 1.5×
+  to 4.8× slower than Box2D v3 in the four original scenes. With sleeping on in both engines
+  Box2D is still faster (`stack_210`: 18.9 vs 79.0 µs/step).

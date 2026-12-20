@@ -1,19 +1,19 @@
 plumb verification record
 =========================
-date (UTC):        2026-12-20T09:41:56Z
-plumb commit:      e71db5d2d029c0bceade3ebb20c2740f672686d9
+date (UTC):        2026-12-20T11:03:07Z
+plumb commit:      40d6bec07db793f5074fdaee072f081143dcbd7a
 rattle checkout:   3237c1496bb7566637d2bacf51c67d8c984d4e56 (Initial release)
 bazel:             bazel 9.4.0
 host:              Linux 6.18.58.1-microsoft-standard-WSL2 x86_64
 
 command:           bazel clean && bazel build //core:plumb_core //cli:plumb
 exit code:         0
-wall time:         558 s
+wall time:         397 s
 
 --- last lines of the build log ---
-INFO: Analyzed 2 targets (174 packages loaded, 8302 targets configured).
+INFO: Analyzed 2 targets (174 packages loaded, 8303 targets configured).
 INFO: Found 2 targets...
-INFO: Elapsed time: 557.527s, Critical Path: 554.87s
+INFO: Elapsed time: 396.899s, Critical Path: 394.26s
 INFO: 81 processes: 12 internal, 69 linux-sandbox.
 INFO: Build completed successfully, 81 total actions
 
@@ -31,15 +31,15 @@ axioms= / unproved= / proved=False in BUILD: 0
 holes (?) in proofs:                        0
 
 --- what was checked ---
-#[total] functions in core/src/lib.rt:      75
-fn items in core/src/lib.rt:                73
-ghost invariants in core/src/lib.rt:        42
-requires clauses:                           25
-ensures clauses:                            37
+#[total] functions in core/src/lib.rt:      101
+fn items in core/src/lib.rt:                99
+ghost invariants in core/src/lib.rt:        48
+requires clauses:                           38
+ensures clauses:                            102
 cli dialect:                                dialect(Rust)
 
 --- verified executable ---
-bazel-bin/cli/plumb:         394328 bytes, sha256 cd778436b54610382e6f7ae01c785fc0129e798357821f52f697a4cc49e69b6e
-bazel-bin/cli/plumb.verdict: 394328 bytes, sha256 cd778436b54610382e6f7ae01c785fc0129e798357821f52f697a4cc49e69b6e
+bazel-bin/cli/plumb:         415408 bytes, sha256 4cf61420d18c1cc3d248be38837483864766f285181d4a67e5153dc42720d0bb
+bazel-bin/cli/plumb.verdict: 415408 bytes, sha256 4cf61420d18c1cc3d248be38837483864766f285181d4a67e5153dc42720d0bb
 
 Reproduce: ./scripts/verify_clean.sh   (needs a bootstrapped Rattle checkout at ../rattle)

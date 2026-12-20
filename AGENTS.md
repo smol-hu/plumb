@@ -65,6 +65,6 @@ Never claim a change is complete until `bazel build //core:plumb_core`, `bazel b
 ## Honest Benchmarking & Reporting
 
 - Never fabricate or extrapolate benchmark numbers; run `./bench/run_bench.sh` on the target host and report exact measured figures.
-- Always state scope when comparing against Box2D v3: `plumb` v0.1 has boxes and circles only, no joints, no CCD, no sleeping, and does less solver work per step. Box2D v3.1+ is also deterministic across platforms; never claim otherwise.
+- Always state scope when comparing against Box2D v3: `plumb` has boxes and circles only, no joints, no CCD, and does less solver work per step; say whether sleeping was on or off in both engines. Box2D v3.1+ is also deterministic across platforms; never claim otherwise.
 - Only publish numbers and claims that are listed, with their source command, in `LAUNCH_NOTES.md`.
 - Keep all repository files Unix LF (`\n`), never CRLF (`\r\n`).
