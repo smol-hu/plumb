@@ -315,12 +315,17 @@ fn cmd_stack_test(args: &[String]) {
     println!("  contact points         {}", world.contact_count());
     println!("  checksum               {:016x}", world.checksum());
 
-    // Standing: no box moved sideways by more than a quarter of a box, sank by more than a
+    // STANDING: no box moved sideways by more than a quarter of a box, sank by more than a
     // quarter of a box beyond the gaps it had to close, or tilted by more than about 5 degrees.
+    // DRIFTED: still upright and stacked, but some box slid between a quarter and a whole box.
+    // COLLAPSED: anything worse.
     let quarter = 4 * SCALE;
-    let standing = max_dx <= quarter && max_dy <= gap_total + quarter && max_tilt <= 910;
-    if standing {
+    let upright = max_dy <= gap_total + quarter && max_tilt <= 910;
+    if upright && max_dx <= quarter {
         println!("RESULT: STANDING");
+    } else if upright && max_dx <= 16 * SCALE {
+        println!("RESULT: DRIFTED (upright, but a box slid more than a quarter of its width)");
+        std::process::exit(1);
     } else {
         println!("RESULT: COLLAPSED");
         std::process::exit(1);
