@@ -5,17 +5,18 @@ from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
-from RattleGenerated.Prelude use length, ⊤, ◌≡◌
+from RattleGenerated.Prelude use length, pos, ⊤, ℤ, ◌-ℤ◌, ◌≡◌, ◌≤ℤ◌
 from Rattle.plumb_core.crate.given use
-    check_large_vs_cell-given, check_large_vs_grid-given, check_neighbor_cell_pairs-given,
-    check_self_cell_pairs-given, clip_and_emit_obb_manifold-given, emit_wall_contacts-given,
-    impl-World-new-given, impl-World-restore-given,
+    bodies_checksum-given, build_contact_chains-given, check_large_vs_cell-given,
+    check_large_vs_grid-given, check_neighbor_cell_pairs-given, check_self_cell_pairs-given,
+    clip_and_emit_obb_manifold-given, contacts_checksum-given, emit_wall_contacts-given,
+    find_prev_impulse-given, impl-World-new-given, impl-World-restore-given,
     impl-World-snapshot-given, isqrt_u64-given, solve_velocity_backward-given,
     solve_velocity_forward-given, step_broadphase_grid-given, step_broadphase_large-given,
     step_clear_grid-given, step_contain_all-given, step_count_grid-given,
-    step_integrate_phase-given, step_prefix_sum-given, step_scatter_grid-given,
-    step_solve_positions-given, step_solve_velocity-given, step_writeback_vel-given,
-    world_checksum-given
+    step_integrate_phase-given, step_match_contacts-given, step_move_bodies-given,
+    step_prefix_sum-given, step_scatter_grid-given, step_solve_velocity-given,
+    step_warm_start-given
 from Rattle.plumb_core.specs use GRID_CELLS
 
 abbrev pub isqrt_u64 {𝓁} : isqrt_u64-given {𝓁, _}
@@ -38,18 +39,56 @@ abbrev pub impl-World-snapshot {𝓁} : impl-World-snapshot-given {𝓁, _}
 impl-World-snapshot = record {
   loop-i = λ now. ⊤;
   loop-i-measure = λ now. length now.self.bodies - now.i;
+  loop-k = λ now. ⊤;
+  loop-k-measure = λ now. length now.self.contacts - now.k;
 }
 
 abbrev pub impl-World-restore {𝓁} : impl-World-restore-given {𝓁, _}
 impl-World-restore = record {
   loop-i = λ now. ⊤;
   loop-i-measure = λ now. length now.snap.bodies - now.i;
+  loop-k = λ now. ⊤;
+  loop-k-measure = λ now. length now.snap.contacts - now.k;
 }
 
-abbrev pub world_checksum {𝓁} : world_checksum-given {𝓁, _}
-world_checksum = record {
+abbrev pub bodies_checksum {𝓁} : bodies_checksum-given {𝓁, _}
+bodies_checksum = record {
   loop-i = λ now. ⊤;
   loop-i-measure = λ now. length now.bodies - now.i;
+}
+
+abbrev pub contacts_checksum {𝓁} : contacts_checksum-given {𝓁, _}
+contacts_checksum = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. length now.contacts - now.i;
+}
+
+abbrev pub step_warm_start {𝓁} : step_warm_start-given {𝓁, _}
+step_warm_start = record {
+  loop-k = λ now. ⊤;
+  loop-k-measure = λ now. now.num - now.k;
+}
+
+abbrev pub build_contact_chains {𝓁} : build_contact_chains-given {𝓁, _}
+build_contact_chains = record {
+  loop-i = λ now. length now.head.old ≡ now.n;
+  loop-i-measure = λ now. now.n - now.i;
+  loop-k = λ now. length now.head.old ≡ now.n;
+  loop-k-measure = λ now. now.num - now.k;
+}
+
+abbrev pub find_prev_impulse {𝓁} : find_prev_impulse-given {𝓁, _}
+find_prev_impulse = record {
+  loop-cur = λ now.
+    (pos 0 ≤ℤ now.best_jn) × (now.best_jn ≤ℤ pos 1000000000)
+    × ((pos 0 -ℤ pos 1000000000) ≤ℤ now.best_jt) × (now.best_jt ≤ℤ pos 1000000000);
+  loop-cur-measure = λ now. now.cur;
+}
+
+abbrev pub step_match_contacts {𝓁} : step_match_contacts-given {𝓁, _}
+step_match_contacts = record {
+  loop-ci = λ now. length now.contacts.old ≡ now.num;
+  loop-ci-measure = λ now. now.num - now.ci;
 }
 
 abbrev pub check_neighbor_cell_pairs {𝓁} : check_neighbor_cell_pairs-given {𝓁, _}
@@ -154,16 +193,10 @@ step_solve_velocity = record {
   loop-iter-measure = λ now. now.solver_iters - now.iter;
 }
 
-abbrev pub step_writeback_vel {𝓁} : step_writeback_vel-given {𝓁, _}
-step_writeback_vel = record {
+abbrev pub step_move_bodies {𝓁} : step_move_bodies-given {𝓁, _}
+step_move_bodies = record {
   loop-i = λ now. length now.bodies.old ≡ now.n;
   loop-i-measure = λ now. now.n - now.i;
-}
-
-abbrev pub step_solve_positions {𝓁} : step_solve_positions-given {𝓁, _}
-step_solve_positions = record {
-  loop-k = λ now. ⊤;
-  loop-k-measure = λ now. now.num - now.k;
 }
 
 abbrev pub step_contain_all {𝓁} : step_contain_all-given {𝓁, _}

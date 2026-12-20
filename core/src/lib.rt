@@ -43,9 +43,12 @@ const MAX_OMEGA_RAD: i64 = 8235500;      // fp_mul(MAX_OMEGA, TWO_PI_Q16) (~125.
 const FP_BOUND: i64 = 2000000000;        // |a|, |b| <= 2e9 => |a * b| <= 4e18 < i64::MAX
 const MAX_LEVER: i64 = 5000000;          // > sqrt(2) * MAX_EXTENT (~4.63M)
 const MAX_IMPULSE: i64 = 1000000000;     // Safe impulse & eff_mass cap well within FP_BOUND
-const RESTITUTION_THRESHOLD: i64 = 98304;// 1.5 units/s closing speed threshold (prevents micro-bounce)
+const RESTITUTION_THRESHOLD: i64 = 262144;// 4.0 units/s closing speed threshold (one step of gravity is 1.53)
+const WALL_MARGIN: i64 = 4096;           // 0.0625 units: wall contacts are kept while a body is this close
 const PEN_SLOP: i64 = 1024;              // 0.015625 units positional slop (prevents stack jitter)
-const MAX_BAUMGARTE_VEL: i64 = 8388608;  // 128.0 units/s cap on Baumgarte separation velocity
+const MAX_BAUMGARTE_VEL: i64 = 2097152;  // 32.0 units/s cap on the push-out velocity of overlapping bodies
+const MATCH_TOL: i64 = 32768;            // 1.0 unit: how far a contact point may move and keep its impulses
+const RELAX_ITERS: usize = 4;            // extra solver passes without push-out, after positions move
 const SAT_AXIS_BIAS: i64 = 64;           // ~0.001 units axis hysteresis for stable stacking
 
 // Deterministic quarter-wave sine lookup table in Q16.16:
@@ -78,6 +81,8 @@ pub fn clamp_i64(x: i64, lo: i64, hi: i64) -> i64
 }
 
 /// Verified Q16.16 fixed-point multiplication on bounded inputs (provably overflow-free).
+/// Rounds to nearest. A plain `>> 16` rounds every product down, which adds up to a steady
+/// push toward negative x, negative y and negative spin in resting contacts.
 #[total]
 pub fn fp_mul(a: i64, b: i64) -> i64
     requires {
@@ -88,11 +93,11 @@ pub fn fp_mul(a: i64, b: i64) -> i64
         (pos 0 -ℤ pos 61035156250000) ≤ℤ result × result ≤ℤ pos 61035156250000
     }
 {
-    (a * b) >> 16
+    (a * b + 32768) >> 16
 }
 
 /// Verified Q16.16 fixed-point multiply by a unit scalar `u` in `[-SCALE, SCALE]`.
-/// Emits identical `(a * u) >> 16` machine code while proving `|result| <= |a|`.
+/// Rounds to nearest like `fp_mul`, while proving `|result| <= |a|`.
 #[total]
 fn fp_mul_unit(a: i64, u: i64) -> i64
     requires {
@@ -106,7 +111,7 @@ fn fp_mul_unit(a: i64, u: i64) -> i64
         × ((pos 0 ≤ℤ a × pos 0 ≤ℤ u) → (pos 0 ≤ℤ result × result ≤ℤ a))
     }
 {
-    (a * u) >> 16
+    (a * u + 32768) >> 16
 }
 
 /// Overflow-safe clamped Q16.16 multiply for general intermediate solver terms.
@@ -323,6 +328,10 @@ pub struct Body {
     pub inv_inertia: i64,
     pub friction: i64,
     pub restitution: i64,
+    /// Sub-unit remainder of `angle`, in 1/64 of a binary angle unit. Without it a spin below
+    /// 64 units/s would never turn the body at `dt = 1/64`, and resting boxes creep sideways.
+    pub angle_frac: i64,
+    ghost frac_ok: { pos 0 ≤ℤ angle_frac × angle_frac ≤ℤ pos 63 },
     ghost hx_ok: { types.MIN_EXTENT ≤ℤ hx × hx ≤ℤ types.MAX_EXTENT },
     ghost hy_ok: { types.MIN_EXTENT ≤ℤ hy × hy ≤ℤ types.MAX_EXTENT },
     ghost x_ok: { pos 0 ≤ℤ x × x ≤ℤ types.ARENA_W },
@@ -381,6 +390,7 @@ impl Body {
             inv_inertia,
             friction,
             restitution,
+            angle_frac: 0,
         }
     }
 
@@ -431,13 +441,15 @@ impl Body {
             inv_inertia,
             friction,
             restitution,
+            angle_frac: 0,
         }
     }
 
-    /// Semi-implicit Euler integration (`dt = 1/64 s`) for linear and angular state.
-    /// Provably preserves all `Body` invariants.
+    /// First half of semi-implicit Euler (`dt = 1/64 s`): apply gravity to the velocity.
+    /// The position is advanced by `integrate_position` after the contact solve, so that
+    /// contacts are found and solved where the bodies are, not where they are about to be.
     #[total]
-    pub fn integrate(&self, gx: i64, gy: i64) -> Body
+    pub fn integrate_velocity(&self, gx: i64, gy: i64) -> Body
         requires {
             (pos 0 -ℤ pos 6553600) ≤ℤ gx × gx ≤ℤ pos 6553600
             × (pos 0 -ℤ pos 6553600) ≤ℤ gy × gy ≤ℤ pos 6553600
@@ -449,17 +461,14 @@ impl Body {
 
         let nvx = clamp_i64(self.vx + (gx >> 6), -MAX_VEL, MAX_VEL);
         let nvy = clamp_i64(self.vy + (gy >> 6), -MAX_VEL, MAX_VEL);
-        let nx = clamp_i64(self.x + (nvx >> 6), 0, ARENA_W);
-        let ny = clamp_i64(self.y + (nvy >> 6), 0, ARENA_H);
-        let nangle = wrap_angle(self.angle + (self.omega >> 6));
 
         Body {
             shape: self.shape,
-            x: nx,
-            y: ny,
+            x: self.x,
+            y: self.y,
             vx: nvx,
             vy: nvy,
-            angle: nangle,
+            angle: self.angle,
             omega: self.omega,
             hx: self.hx,
             hy: self.hy,
@@ -467,6 +476,67 @@ impl Body {
             inv_inertia: self.inv_inertia,
             friction: self.friction,
             restitution: self.restitution,
+            angle_frac: self.angle_frac,
+        }
+    }
+}
+
+impl Body {
+    /// The same body with a new velocity. Static bodies (`inv_mass == 0`) keep theirs.
+    #[total]
+    pub fn with_velocity(&self, vx: i64, vy: i64, omega: i64) -> Body {
+        if self.inv_mass == 0 {
+            return *self;
+        }
+        Body {
+            shape: self.shape,
+            x: self.x,
+            y: self.y,
+            vx: clamp_i64(vx, -MAX_VEL, MAX_VEL),
+            vy: clamp_i64(vy, -MAX_VEL, MAX_VEL),
+            angle: self.angle,
+            omega: clamp_i64(omega, -MAX_OMEGA, MAX_OMEGA),
+            hx: self.hx,
+            hy: self.hy,
+            inv_mass: self.inv_mass,
+            inv_inertia: self.inv_inertia,
+            friction: self.friction,
+            restitution: self.restitution,
+            angle_frac: self.angle_frac,
+        }
+    }
+
+    /// Second half of semi-implicit Euler (`dt = 1/64 s`): move with the solved velocity
+    /// `(vx, vy, omega)`. Static bodies (`inv_mass == 0`) do not move.
+    #[total]
+    pub fn integrate_position(&self, vx: i64, vy: i64, omega: i64) -> Body {
+        if self.inv_mass == 0 {
+            return *self;
+        }
+        let nvx = clamp_i64(vx, -MAX_VEL, MAX_VEL);
+        let nvy = clamp_i64(vy, -MAX_VEL, MAX_VEL);
+        let nomega = clamp_i64(omega, -MAX_OMEGA, MAX_OMEGA);
+        let nx = clamp_i64(self.x + ((nvx + 32) >> 6), 0, ARENA_W);
+        let ny = clamp_i64(self.y + ((nvy + 32) >> 6), 0, ARENA_H);
+        // Exact: the angle is kept in 1/64 units, and one step adds exactly `omega` of them.
+        let fine = self.angle * 64 + self.angle_frac + nomega;
+        let nangle = wrap_angle(fine >> 6);
+        let nfrac = clamp_i64(fine & 63, 0, 63);
+        Body {
+            shape: self.shape,
+            x: nx,
+            y: ny,
+            vx: nvx,
+            vy: nvy,
+            angle: nangle,
+            omega: nomega,
+            hx: self.hx,
+            hy: self.hy,
+            inv_mass: self.inv_mass,
+            inv_inertia: self.inv_inertia,
+            friction: self.friction,
+            restitution: self.restitution,
+            angle_frac: nfrac,
         }
     }
 }
@@ -623,9 +693,16 @@ struct Contact {
     acc_jn: i64,
     acc_jt: i64,
     friction: i64,
+    /// Target separating speed while positions are being corrected: bounce, push-out of an
+    /// overlap, or (negative) the closing speed still allowed before touching.
     bias: i64,
-    pen: i64,
+    /// Target separating speed for the relax passes: the same without the push-out part, so
+    /// that correcting an overlap does not leave the bodies flying apart.
+    relax_bias: i64,
     is_wall: bool,
+    /// Which feature pair of `(a, b)` made this contact. `(a, b, is_wall, feat)` names the
+    /// same contact point from one step to the next, so its impulses can be carried over.
+    feat: u8,
     ghost nx_ok: { (pos 0 -ℤ types.SCALE) ≤ℤ nx × nx ≤ℤ types.SCALE },
     ghost ny_ok: { (pos 0 -ℤ types.SCALE) ≤ℤ ny × ny ≤ℤ types.SCALE },
     ghost rax_ok: { (pos 0 -ℤ pos 5000000) ≤ℤ rax × rax ≤ℤ pos 5000000 },
@@ -638,7 +715,7 @@ struct Contact {
     ghost jt_ok: { (pos 0 -ℤ pos 1000000000) ≤ℤ acc_jt × acc_jt ≤ℤ pos 1000000000 },
     ghost fric_ok: { pos 0 ≤ℤ friction × friction ≤ℤ types.SCALE },
     ghost bias_ok: { (pos 0 -ℤ pos 1000000000) ≤ℤ bias × bias ≤ℤ pos 1000000000 },
-    ghost pen_ok: { pos 0 ≤ℤ pen × pen ≤ℤ pos 200000000 },
+    ghost relax_ok: { (pos 0 -ℤ pos 1000000000) ≤ℤ relax_bias × relax_bias ≤ℤ pos 1000000000 },
 }
 
 /// Push an already-initialized Arena Wall contact directly while body `a` is hot in registers.
@@ -652,6 +729,7 @@ fn push_wall_contact(
     px: i64,
     py: i64,
     pen: i64,
+    feat: u8,
     contacts: &mut Vec<Contact>,
 )
     requires {
@@ -661,7 +739,9 @@ fn push_wall_contact(
         × (pos 0 -ℤ pos 500000000) ≤ℤ py × py ≤ℤ pos 500000000
     }
 {
-    let pen_c = clamp_i64(pen, 0, 200000000);
+    // `pen` may be negative: the body is then `-pen` short of the wall (at most WALL_MARGIN).
+    let pen_s = clamp_i64(pen, -WALL_MARGIN, 200000000);
+    let pen_c = clamp_i64(pen_s, 0, 200000000);
     let rax = clamp_i64(px - ba.x, -MAX_LEVER, MAX_LEVER);
     let ray = clamp_i64(py - ba.y, -MAX_LEVER, MAX_LEVER);
 
@@ -684,11 +764,18 @@ fn push_wall_contact(
         0
     };
     let baum = if pen_c > PEN_SLOP {
-        clamp_i64((pen_c - PEN_SLOP) << 4, 0, MAX_BAUMGARTE_VEL)
+        clamp_i64((pen_c - PEN_SLOP) << 3, 0, MAX_BAUMGARTE_VEL)
     } else {
         0
     };
-    let bias = clamp_i64(if bounce >= baum { bounce } else { baum }, 0, MAX_IMPULSE);
+    let bounce_c = clamp_i64(bounce, 0, MAX_IMPULSE);
+    let (bias, relax_bias) = if pen_s < 0 && bounce_c == 0 {
+        // Not touching yet: let the body close exactly the remaining gap this step.
+        let closing = -((-pen_s) << 6);
+        (closing, closing)
+    } else {
+        (if bounce_c >= baum { bounce_c } else { baum }, bounce_c)
+    };
 
     contacts.push(Contact {
         a: id, b: id,
@@ -696,8 +783,9 @@ fn push_wall_contact(
         rax, ray, rbx: 0, rby: 0,
         eff_mass_n, eff_mass_t,
         acc_jn: 0, acc_jt: 0,
-        friction: ba.friction, bias, pen: pen_c,
+        friction: ba.friction, bias, relax_bias,
         is_wall: true,
+        feat,
     });
 }
 
@@ -717,6 +805,7 @@ fn push_body_contact(
     pen: i64,
     friction: i64,
     restitution: i64,
+    feat: u8,
     contacts: &mut Vec<Contact>,
 )
     requires {
@@ -762,11 +851,12 @@ fn push_body_contact(
         0
     };
     let baum = if pen_c > PEN_SLOP {
-        clamp_i64((pen_c - PEN_SLOP) << 4, 0, MAX_BAUMGARTE_VEL)
+        clamp_i64((pen_c - PEN_SLOP) << 3, 0, MAX_BAUMGARTE_VEL)
     } else {
         0
     };
-    let bias = clamp_i64(if bounce >= baum { bounce } else { baum }, 0, MAX_IMPULSE);
+    let relax_bias = clamp_i64(bounce, 0, MAX_IMPULSE);
+    let bias = if relax_bias >= baum { relax_bias } else { baum };
 
     contacts.push(Contact {
         a: id_a, b: id_b,
@@ -774,8 +864,9 @@ fn push_body_contact(
         rax, ray, rbx, rby,
         eff_mass_n, eff_mass_t,
         acc_jn: 0, acc_jt: 0,
-        friction, bias, pen: pen_c,
+        friction, bias, relax_bias,
         is_wall: false,
+        feat,
     });
 }
 
@@ -818,17 +909,17 @@ fn emit_wall_contacts(id: usize, b: Body, va: VelState, cache: BodyCache, contac
 
     if b.shape == SHAPE_CIRCLE {
         let r = b.hx;
-        if b.x - r < 0 {
-            push_wall_contact(id, b, va, -SCALE, 0, b.x - r, b.y, r - b.x, contacts);
+        if b.x - r < WALL_MARGIN {
+            push_wall_contact(id, b, va, -SCALE, 0, b.x - r, b.y, r - b.x, 0, contacts);
         }
-        if b.x + r > ARENA_W {
-            push_wall_contact(id, b, va, SCALE, 0, b.x + r, b.y, (b.x + r) - ARENA_W, contacts);
+        if b.x + r > ARENA_W - WALL_MARGIN {
+            push_wall_contact(id, b, va, SCALE, 0, b.x + r, b.y, (b.x + r) - ARENA_W, 1, contacts);
         }
-        if b.y - r < 0 {
-            push_wall_contact(id, b, va, 0, -SCALE, b.x, b.y - r, r - b.y, contacts);
+        if b.y - r < WALL_MARGIN {
+            push_wall_contact(id, b, va, 0, -SCALE, b.x, b.y - r, r - b.y, 2, contacts);
         }
-        if b.y + r > ARENA_H {
-            push_wall_contact(id, b, va, 0, SCALE, b.x, b.y + r, (b.y + r) - ARENA_H, contacts);
+        if b.y + r > ARENA_H - WALL_MARGIN {
+            push_wall_contact(id, b, va, 0, SCALE, b.x, b.y + r, (b.y + r) - ARENA_H, 3, contacts);
         }
         return;
     }
@@ -861,17 +952,18 @@ fn emit_wall_contacts(id: usize, b: Body, va: VelState, cache: BodyCache, contac
         } else {
             b.y + uy - vy
         };
-        if px < 0 {
-            push_wall_contact(id, b, va, -SCALE, 0, px, py, -px, contacts);
+        let kf: u8 = if k == 0 { 0 } else if k == 1 { 4 } else if k == 2 { 8 } else { 12 };
+        if px < WALL_MARGIN {
+            push_wall_contact(id, b, va, -SCALE, 0, px, py, -px, kf, contacts);
         }
-        if px > ARENA_W {
-            push_wall_contact(id, b, va, SCALE, 0, px, py, px - ARENA_W, contacts);
+        if px > ARENA_W - WALL_MARGIN {
+            push_wall_contact(id, b, va, SCALE, 0, px, py, px - ARENA_W, kf + 1, contacts);
         }
-        if py < 0 {
-            push_wall_contact(id, b, va, 0, -SCALE, px, py, -py, contacts);
+        if py < WALL_MARGIN {
+            push_wall_contact(id, b, va, 0, -SCALE, px, py, -py, kf + 2, contacts);
         }
-        if py > ARENA_H {
-            push_wall_contact(id, b, va, 0, SCALE, px, py, py - ARENA_H, contacts);
+        if py > ARENA_H - WALL_MARGIN {
+            push_wall_contact(id, b, va, 0, SCALE, px, py, py - ARENA_H, kf + 3, contacts);
         }
         k += 1;
     }
@@ -906,7 +998,7 @@ fn emit_circle_circle(
     let rest = combine_restitution(a.restitution, b.restitution);
 
     if dist_sq == 0 {
-        push_body_contact(id_a, a, va, id_b, b, vb, 0, SCALE, a.x, a.y, rad_sum, fric, rest, contacts);
+        push_body_contact(id_a, a, va, id_b, b, vb, 0, SCALE, a.x, a.y, rad_sum, fric, rest, 0, contacts);
         return;
     }
 
@@ -922,7 +1014,7 @@ fn emit_circle_circle(
     let px = a.x + fp_mul_unit(depth_on_a, nx);
     let py = a.y + fp_mul_unit(depth_on_a, ny);
 
-    push_body_contact(id_a, a, va, id_b, b, vb, nx, ny, px, py, pen, fric, rest, contacts);
+    push_body_contact(id_a, a, va, id_b, b, vb, nx, ny, px, py, pen, fric, rest, 0, contacts);
 }
 
 /// OBB-Circle narrowphase using closest point in the OBB's local frame and cached `(c, s)`.
@@ -1002,7 +1094,7 @@ fn emit_box_circle(
     let fric = combine_friction(box_body.friction, cir_body.friction);
     let rest = combine_restitution(box_body.restitution, cir_body.restitution);
 
-    push_body_contact(id_a, ba_orig, va_orig, id_b, bb_orig, vb_orig, nx, ny, px, py, pen, fric, rest, contacts);
+    push_body_contact(id_a, ba_orig, va_orig, id_b, bb_orig, vb_orig, nx, ny, px, py, pen, fric, rest, 0, contacts);
 }
 
 /// 2D Sutherland-Hodgman segment clip against half-space `dot(p, (pnx, pny)) <= offset`.
@@ -1115,18 +1207,18 @@ fn emit_box_box(
             let py = if dy < 0 { b.y + b.hy } else { b.y - b.hy };
             let x_lo = if a.x - a.hx >= b.x - b.hx { a.x - a.hx } else { b.x - b.hx };
             let x_hi = if a.x + a.hx <= b.x + b.hx { a.x + a.hx } else { b.x + b.hx };
-            push_body_contact(id_a, a, va, id_b, b, vb, 0, ny, x_lo, py, ov_y, fric, rest, contacts);
+            push_body_contact(id_a, a, va, id_b, b, vb, 0, ny, x_lo, py, ov_y, fric, rest, 0, contacts);
             if x_hi > x_lo {
-                push_body_contact(id_a, a, va, id_b, b, vb, 0, ny, x_hi, py, ov_y, fric, rest, contacts);
+                push_body_contact(id_a, a, va, id_b, b, vb, 0, ny, x_hi, py, ov_y, fric, rest, 1, contacts);
             }
         } else {
             let nx = if dx < 0 { -SCALE } else { SCALE };
             let px = if dx < 0 { b.x + b.hx } else { b.x - b.hx };
             let y_lo = if a.y - a.hy >= b.y - b.hy { a.y - a.hy } else { b.y - b.hy };
             let y_hi = if a.y + a.hy <= b.y + b.hy { a.y + a.hy } else { b.y + b.hy };
-            push_body_contact(id_a, a, va, id_b, b, vb, nx, 0, px, y_lo, ov_x, fric, rest, contacts);
+            push_body_contact(id_a, a, va, id_b, b, vb, nx, 0, px, y_lo, ov_x, fric, rest, 2, contacts);
             if y_hi > y_lo {
-                push_body_contact(id_a, a, va, id_b, b, vb, nx, 0, px, y_hi, ov_x, fric, rest, contacts);
+                push_body_contact(id_a, a, va, id_b, b, vb, nx, 0, px, y_hi, ov_x, fric, rest, 3, contacts);
             }
         }
         return;
@@ -1205,7 +1297,7 @@ fn emit_box_box(
     if best_axis == 0 {
         clip_and_emit_obb_manifold(
             id_a, a, va, id_b, b, vb,
-            best_nx, best_ny, min_ov,
+            best_nx, best_ny, min_ov, 4,
             a.x, a.y, best_nx, best_ny, a.hx, a.hy,
             dx, dy, b.hx, b.hy, bux, buy, bvx, bvy,
             contacts,
@@ -1213,7 +1305,7 @@ fn emit_box_box(
     } else if best_axis == 1 {
         clip_and_emit_obb_manifold(
             id_a, a, va, id_b, b, vb,
-            best_nx, best_ny, min_ov,
+            best_nx, best_ny, min_ov, 6,
             a.x, a.y, best_nx, best_ny, a.hy, a.hx,
             dx, dy, b.hx, b.hy, bux, buy, bvx, bvy,
             contacts,
@@ -1221,7 +1313,7 @@ fn emit_box_box(
     } else if best_axis == 2 {
         clip_and_emit_obb_manifold(
             id_a, a, va, id_b, b, vb,
-            best_nx, best_ny, min_ov,
+            best_nx, best_ny, min_ov, 8,
             b.x, b.y, -best_nx, -best_ny, b.hx, b.hy,
             -dx, -dy, a.hx, a.hy, aux, auy, avx, avy,
             contacts,
@@ -1229,7 +1321,7 @@ fn emit_box_box(
     } else {
         clip_and_emit_obb_manifold(
             id_a, a, va, id_b, b, vb,
-            best_nx, best_ny, min_ov,
+            best_nx, best_ny, min_ov, 10,
             b.x, b.y, -best_nx, -best_ny, b.hy, b.hx,
             -dx, -dy, a.hx, a.hy, aux, auy, avx, avy,
             contacts,
@@ -1316,6 +1408,7 @@ fn clip_and_emit_obb_manifold(
     best_nx: i64,
     best_ny: i64,
     min_ov: i64,
+    feat_base: u8,
     ref_x: i64,
     ref_y: i64,
     ref_nx: i64,
@@ -1333,7 +1426,8 @@ fn clip_and_emit_obb_manifold(
     contacts: &mut Vec<Contact>,
 )
     requires {
-        (pos 0 -ℤ types.SCALE) ≤ℤ best_nx × best_nx ≤ℤ types.SCALE
+        feat_base ≤ 10
+        × (pos 0 -ℤ types.SCALE) ≤ℤ best_nx × best_nx ≤ℤ types.SCALE
         × (pos 0 -ℤ types.SCALE) ≤ℤ best_ny × best_ny ≤ℤ types.SCALE
         × pos 0 ≤ℤ ref_x × ref_x ≤ℤ types.ARENA_W
         × pos 0 ≤ℤ ref_y × ref_y ≤ℤ types.ARENA_H
@@ -1380,8 +1474,9 @@ fn clip_and_emit_obb_manifold(
         let sep = fp_mul_clamped(prx, ref_nx) + fp_mul_clamped(pry, ref_ny) - ref_depth;
         if sep <= 0 {
             let pen = -sep;
+            let kf: u8 = if k == 0 { feat_base } else { feat_base + 1 };
             push_body_contact(
-                id_a, a, va, id_b, b, vb, best_nx, best_ny, ref_x + prx, ref_y + pry, pen, fric, rest, contacts,
+                id_a, a, va, id_b, b, vb, best_nx, best_ny, ref_x + prx, ref_y + pry, pen, fric, rest, kf, contacts,
             );
             emitted += 1;
         }
@@ -1400,7 +1495,8 @@ fn clip_and_emit_obb_manifold(
             }
         }
         push_body_contact(
-            id_a, a, va, id_b, b, vb, best_nx, best_ny, ref_x + best_rx, ref_y + best_ry, min_ov, fric, rest, contacts,
+            id_a, a, va, id_b, b, vb, best_nx, best_ny, ref_x + best_rx, ref_y + best_ry, min_ov, fric, rest,
+            feat_base + 20, contacts,
         );
     }
 }
@@ -1435,11 +1531,12 @@ fn emit_pair_contacts(
 /// Ultra-tight Sequential Impulse velocity solve step operating directly on compact L2-resident
 /// `VelState` entries: ZERO divisions, ZERO BAM/rad conversions, ZERO 104-byte Body copies.
 #[total]
-fn solve_contact_velocity(c: &mut Contact, vels: &mut [VelState]) {
+fn solve_contact_velocity(c: &mut Contact, vels: &mut [VelState], relax: bool) {
     let n = vels.len();
     if c.a >= n || (!c.is_wall && c.b >= n) {
         return;
     }
+    let target = if relax { c.relax_bias } else { c.bias };
 
     let nx = c.nx;
     let ny = c.ny;
@@ -1462,7 +1559,7 @@ fn solve_contact_velocity(c: &mut Contact, vels: &mut [VelState]) {
 
         if c.eff_mass_n > 0 {
             let vn = -(fp_mul_clamped(vax, nx) + fp_mul_clamped(vay, ny));
-            let num = clamp_i64(c.bias - vn, -MAX_IMPULSE, MAX_IMPULSE);
+            let num = clamp_i64(target - vn, -MAX_IMPULSE, MAX_IMPULSE);
             let djn_raw = clamp_i64(fp_mul(num, c.eff_mass_n), -MAX_IMPULSE, MAX_IMPULSE);
             let new_jn = clamp_i64(c.acc_jn + djn_raw, 0, MAX_IMPULSE);
             let djn = new_jn - c.acc_jn;
@@ -1523,7 +1620,7 @@ fn solve_contact_velocity(c: &mut Contact, vels: &mut [VelState]) {
 
     if c.eff_mass_n > 0 {
         let vn = fp_mul_clamped(rvx, nx) + fp_mul_clamped(rvy, ny);
-        let num = clamp_i64(c.bias - vn, -MAX_IMPULSE, MAX_IMPULSE);
+        let num = clamp_i64(target - vn, -MAX_IMPULSE, MAX_IMPULSE);
         let djn_raw = clamp_i64(fp_mul(num, c.eff_mass_n), -MAX_IMPULSE, MAX_IMPULSE);
         let new_jn = clamp_i64(c.acc_jn + djn_raw, 0, MAX_IMPULSE);
         let djn = new_jn - c.acc_jn;
@@ -1588,60 +1685,164 @@ fn solve_contact_velocity(c: &mut Contact, vels: &mut [VelState]) {
     }
 }
 
-/// Gentle slopped positional separation (50% per contact, mass-weighted) so overlapping bodies
-/// separate cleanly without crushing into stacks or jittering settled pyramids.
+/// Apply the impulses carried over from the previous step (warm starting), so the solver
+/// starts from last step's answer instead of from zero. Same signs as `solve_contact_velocity`.
 #[total]
-fn solve_contact_position(c: &Contact, bodies: &mut [Body]) {
-    if c.is_wall || c.pen <= PEN_SLOP {
+fn warm_start_contact(c: &Contact, vels: &mut [VelState]) {
+    if c.acc_jn == 0 && c.acc_jt == 0 {
         return;
     }
-    let n = bodies.len();
-    if c.a >= n || c.b >= n {
+    let n = vels.len();
+    if c.a >= n || (!c.is_wall && c.b >= n) {
         return;
     }
-    let ba = bodies[c.a];
-    let bb = bodies[c.b];
-    let inv_sum = ba.inv_mass + bb.inv_mass;
-    if inv_sum <= 0 {
+    let nx = c.nx;
+    let ny = c.ny;
+    let tx = -ny;
+    let ty = nx;
+    let px = clamp_i64(fp_mul_unit(c.acc_jn, nx) + fp_mul_unit(c.acc_jt, tx), -MAX_IMPULSE, MAX_IMPULSE);
+    let py = clamp_i64(fp_mul_unit(c.acc_jn, ny) + fp_mul_unit(c.acc_jt, ty), -MAX_IMPULSE, MAX_IMPULSE);
+
+    let va = vels[c.a];
+    if va.inv_m > 0 || va.inv_i > 0 {
+        let avx = clamp_i64(va.vx - fp_mul(px, va.inv_m), -MAX_VEL, MAX_VEL);
+        let avy = clamp_i64(va.vy - fp_mul(py, va.inv_m), -MAX_VEL, MAX_VEL);
+        let ta = clamp_i64(fp_mul(c.ray, px) - fp_mul(c.rax, py), -FP_BOUND, FP_BOUND);
+        let aw = clamp_i64(va.w_rad + fp_mul(va.inv_i, ta), -MAX_OMEGA_RAD, MAX_OMEGA_RAD);
+        vels[c.a] = VelState { vx: avx, vy: avy, w_rad: aw, inv_m: va.inv_m, inv_i: va.inv_i, dirty: 1 };
+    }
+    if c.is_wall {
         return;
     }
-
-    let excess = clamp_i64(c.pen - PEN_SLOP, 0, MAX_EXTENT * 2);
-    let corr_mag = excess >> 1;
-    if corr_mag <= 0 {
-        return;
+    let vb = vels[c.b];
+    if vb.inv_m > 0 || vb.inv_i > 0 {
+        let bvx = clamp_i64(vb.vx + fp_mul(px, vb.inv_m), -MAX_VEL, MAX_VEL);
+        let bvy = clamp_i64(vb.vy + fp_mul(py, vb.inv_m), -MAX_VEL, MAX_VEL);
+        let tb = clamp_i64(fp_mul(c.rbx, py) - fp_mul(c.rby, px), -FP_BOUND, FP_BOUND);
+        let bw = clamp_i64(vb.w_rad + fp_mul(vb.inv_i, tb), -MAX_OMEGA_RAD, MAX_OMEGA_RAD);
+        vels[c.b] = VelState { vx: bvx, vy: bvy, w_rad: bw, inv_m: vb.inv_m, inv_i: vb.inv_i, dirty: 1 };
     }
+}
 
-    let (corr_a, corr_b) = if ba.inv_mass == bb.inv_mass {
-        let half = corr_mag >> 1;
-        (half, half)
-    } else {
-        ((corr_mag * ba.inv_mass) / inv_sum, (corr_mag * bb.inv_mass) / inv_sum)
-    };
+#[total]
+fn step_warm_start(contacts: &[Contact], vel_buf: &mut [VelState]) {
+    let num = contacts.len();
+    let mut k: usize = 0;
+    while k < num {
+        warm_start_contact(&contacts[k], vel_buf);
+        k += 1;
+    }
+}
 
-    let ax = clamp_i64(ba.x - fp_mul_clamped(corr_a, c.nx), 0, ARENA_W);
-    let ay = clamp_i64(ba.y - fp_mul_clamped(corr_a, c.ny), 0, ARENA_H);
-    let bx = clamp_i64(bb.x + fp_mul_clamped(corr_b, c.nx), 0, ARENA_W);
-    let by = clamp_i64(bb.y + fp_mul_clamped(corr_b, c.ny), 0, ARENA_H);
+/// Thread last step's contacts into one chain per body `a`: `head[a]` is the newest contact of
+/// `a` (as index + 1, 0 = none) and `next[i]` the one before contact `i`. Every link points to
+/// a smaller index, so walking a chain always ends.
+#[total]
+fn build_contact_chains(prev: &[Contact], head: &mut [usize], next: &mut Vec<usize>) {
+    let n = head.len();
+    let mut i: usize = 0;
+    while i < n {
+        head[i] = 0;
+        i += 1;
+    }
+    next.clear();
+    let num = prev.len();
+    let mut k: usize = 0;
+    while k < num {
+        let a = prev[k].a;
+        if a < n {
+            next.push(head[a]);
+            head[a] = k + 1;
+        } else {
+            next.push(0);
+        }
+        k += 1;
+    }
+}
 
-    bodies[c.a] = Body {
-        shape: ba.shape,
-        x: ax, y: ay,
-        vx: ba.vx, vy: ba.vy,
-        angle: ba.angle, omega: ba.omega,
-        hx: ba.hx, hy: ba.hy,
-        inv_mass: ba.inv_mass, inv_inertia: ba.inv_inertia,
-        friction: ba.friction, restitution: ba.restitution,
-    };
-    bodies[c.b] = Body {
-        shape: bb.shape,
-        x: bx, y: by,
-        vx: bb.vx, vy: bb.vy,
-        angle: bb.angle, omega: bb.omega,
-        hx: bb.hx, hy: bb.hy,
-        inv_mass: bb.inv_mass, inv_inertia: bb.inv_inertia,
-        friction: bb.friction, restitution: bb.restitution,
-    };
+/// Find the contact of the same pair `(a, b, is_wall)` in last step's contacts whose anchor
+/// on body `a` is nearest to `(rax, ray)`, and return its accumulated normal and tangent
+/// impulses. Returns `(0, 0)` if the pair had no contact within `MATCH_TOL`.
+///
+/// Matching by position instead of by a feature id keeps the impulses when the narrowphase
+/// switches between its axis-aligned fast path and SAT, or picks another reference face.
+#[total]
+fn find_prev_impulse(
+    a: usize,
+    b: usize,
+    is_wall: bool,
+    rax: i64,
+    ray: i64,
+    prev: &[Contact],
+    head: &[usize],
+    next: &[usize],
+) -> (i64, i64)
+    requires {
+        (pos 0 -ℤ pos 5000000) ≤ℤ rax × rax ≤ℤ pos 5000000
+        × (pos 0 -ℤ pos 5000000) ≤ℤ ray × ray ≤ℤ pos 5000000
+    }
+    ensures {
+        pos 0 ≤ℤ result.0 × result.0 ≤ℤ pos 1000000000
+        × (pos 0 -ℤ pos 1000000000) ≤ℤ result.1 × result.1 ≤ℤ pos 1000000000
+    }
+{
+    if a >= head.len() {
+        return (0, 0);
+    }
+    let pn = prev.len();
+    let nn = next.len();
+    let mut best_d: i64 = MATCH_TOL;
+    let mut best_jn: i64 = 0;
+    let mut best_jt: i64 = 0;
+    let mut cur = head[a];
+    while cur > 0 {
+        let idx = cur - 1;
+        if idx >= pn || idx >= nn {
+            return (best_jn, best_jt);
+        }
+        let p = prev[idx];
+        if p.b == b && p.is_wall == is_wall {
+            let d = abs_i64(p.rax - rax) + abs_i64(p.ray - ray);
+            if d < best_d {
+                best_d = d;
+                best_jn = p.acc_jn;
+                best_jt = p.acc_jt;
+            }
+        }
+        let link = next[idx];
+        if link >= cur {
+            return (best_jn, best_jt);
+        }
+        cur = link;
+    }
+    (best_jn, best_jt)
+}
+
+#[total]
+fn set_contact_impulse(c: &mut Contact, jn: i64, jt: i64)
+    requires {
+        pos 0 ≤ℤ jn × jn ≤ℤ pos 1000000000
+        × (pos 0 -ℤ pos 1000000000) ≤ℤ jt × jt ≤ℤ pos 1000000000
+    }
+{
+    c.acc_jn = jn;
+    c.acc_jt = jt;
+}
+
+/// Contact persistence: give every contact found this step the impulses that the same contact
+/// point ended the previous step with.
+#[total]
+fn step_match_contacts(contacts: &mut [Contact], prev: &[Contact], head: &[usize], next: &[usize]) {
+    let num = contacts.len();
+    let mut ci: usize = 0;
+    while ci < num {
+        let c = contacts[ci];
+        let (jn, jt) = find_prev_impulse(c.a, c.b, c.is_wall, c.rax, c.ray, prev, head, next);
+        if jn != 0 || jt != 0 {
+            set_contact_impulse(&mut contacts[ci], jn, jt);
+        }
+        ci += 1;
+    }
 }
 
 /// Check AABB overlap between two cells `[start_a..end_a]` and `[start_b..end_b]`
@@ -1699,7 +1900,12 @@ fn check_neighbor_cell_pairs(
 /// (`x, y, vx, vy, angle, omega`) for bit-exact rollback and replay verification.
 #[total]
 pub fn world_checksum(tick: u64, bodies: &[Body]) -> u64 {
-    let mut h: u64 = 14695981039346656037;
+    bodies_checksum(14695981039346656037, tick, bodies)
+}
+
+#[total]
+fn bodies_checksum(seed: u64, tick: u64, bodies: &[Body]) -> u64 {
+    let mut h: u64 = seed;
     h = (h ^ tick).wrapping_mul(1099511628211);
     let mut i: usize = 0;
     while i < bodies.len() {
@@ -1710,16 +1916,37 @@ pub fn world_checksum(tick: u64, bodies: &[Body]) -> u64 {
         h = (h ^ i64_to_u64_bits(b.vy)).wrapping_mul(1099511628211);
         h = (h ^ i64_to_u64_bits(b.angle)).wrapping_mul(1099511628211);
         h = (h ^ i64_to_u64_bits(b.omega)).wrapping_mul(1099511628211);
+        h = (h ^ i64_to_u64_bits(b.angle_frac)).wrapping_mul(1099511628211);
         i += 1;
     }
     h
 }
 
-/// Immutable rollback netcode snapshot capturing exact simulation tick and body array.
+/// Fold the warm-start cache (which contact points exist and the impulses they carry) into `h`.
+#[total]
+fn contacts_checksum(seed: u64, contacts: &[Contact]) -> u64 {
+    let mut h: u64 = seed;
+    let mut i: usize = 0;
+    while i < contacts.len() {
+        let c = contacts[i];
+        h = (h ^ (c.a as u64)).wrapping_mul(1099511628211);
+        h = (h ^ (c.b as u64)).wrapping_mul(1099511628211);
+        h = (h ^ (c.feat as u64)).wrapping_mul(1099511628211);
+        h = (h ^ i64_to_u64_bits(c.acc_jn)).wrapping_mul(1099511628211);
+        h = (h ^ i64_to_u64_bits(c.acc_jt)).wrapping_mul(1099511628211);
+        i += 1;
+    }
+    h
+}
+
+/// Rollback snapshot: the tick, the bodies, and the contacts of the last step. The contacts
+/// carry the accumulated impulses that the next step warm-starts from, so they are part of the
+/// state: leaving them out would make a restored world step differently.
 #[derive(Drop)]
 pub struct Snapshot {
     pub tick: u64,
     pub bodies: Vec<Body>,
+    contacts: Vec<Contact>,
 }
 
 /// Verified O(N) adaptive uniform-grid 2D rigid-body simulation world with Sequential Impulse
@@ -1739,7 +1966,13 @@ pub struct World {
     cache: Vec<BodyCache>,
     vel_buf: Vec<VelState>,
     large_ids: Vec<usize>,
+    /// Contacts of the last step, with their final impulses. Persistent state (warm start).
     contacts: Vec<Contact>,
+    /// Scratch: last step's contacts while the current step builds new ones.
+    prev_contacts: Vec<Contact>,
+    /// Scratch: per-body chains over `prev_contacts` (see `build_contact_chains`).
+    chain_head: Vec<usize>,
+    chain_next: Vec<usize>,
     ghost gx_ok: { (pos 0 -ℤ pos 6553600) ≤ℤ gx × gx ≤ℤ pos 6553600 },
     ghost gy_ok: { (pos 0 -ℤ pos 6553600) ≤ℤ gy × gy ≤ℤ pos 6553600 },
     ghost iters_ok: { 1 ≤ solver_iters × solver_iters ≤ 32 },
@@ -1786,6 +2019,9 @@ impl World {
             vel_buf: Vec::new(),
             large_ids: Vec::new(),
             contacts: Vec::new(),
+            prev_contacts: Vec::new(),
+            chain_head: Vec::new(),
+            chain_next: Vec::new(),
         }
     }
 
@@ -1797,6 +2033,7 @@ impl World {
         self.sorted_entries.push(empty_sorted_entry());
         self.cache.push(empty_body_cache());
         self.vel_buf.push(empty_vel_state());
+        self.chain_head.push(0);
     }
 
     /// Capture a bit-exact rollback snapshot of the current simulation state.
@@ -1808,9 +2045,16 @@ impl World {
             copy.push(self.bodies[i]);
             i += 1;
         }
+        let mut contacts = Vec::new();
+        let mut k: usize = 0;
+        while k < self.contacts.len() {
+            contacts.push(self.contacts[k]);
+            k += 1;
+        }
         Snapshot {
             tick: self.tick,
             bodies: copy,
+            contacts,
         }
     }
 
@@ -1826,6 +2070,9 @@ impl World {
         self.vel_buf.clear();
         self.large_ids.clear();
         self.contacts.clear();
+        self.prev_contacts.clear();
+        self.chain_head.clear();
+        self.chain_next.clear();
         let mut i: usize = 0;
         while i < snap.bodies.len() {
             self.bodies.push(snap.bodies[i]);
@@ -1833,14 +2080,28 @@ impl World {
             self.sorted_entries.push(empty_sorted_entry());
             self.cache.push(empty_body_cache());
             self.vel_buf.push(empty_vel_state());
+            self.chain_head.push(0);
             i += 1;
+        }
+        let mut k: usize = 0;
+        while k < snap.contacts.len() {
+            self.contacts.push(snap.contacts[k]);
+            k += 1;
         }
     }
 
-    /// Compute deterministic FNV-1a checksum of `self.tick` and all bodies.
+    /// Deterministic FNV-1a checksum of the whole persistent state: the tick, every body's
+    /// dynamic state, and the warm-start cache.
     #[total]
     pub fn checksum(&self) -> u64 {
-        world_checksum(self.tick, &self.bodies)
+        let h = world_checksum(self.tick, &self.bodies);
+        contacts_checksum(h, &self.contacts)
+    }
+
+    /// Number of contact points found by the last step.
+    #[total]
+    pub fn contact_count(&self) -> usize {
+        self.contacts.len()
     }
 
     /// Advance the physics simulation by one deterministic fixed-point step (`dt = 1/64 s`).
@@ -1858,10 +2119,13 @@ impl World {
             || self.sorted_entries.len() < n
             || self.cache.len() < n
             || self.vel_buf.len() < n
+            || self.chain_head.len() < n
         {
             return;
         }
 
+        // Last step's contacts become `prev_contacts`; this step fills `contacts` afresh.
+        std::mem::swap(&mut self.contacts, &mut self.prev_contacts);
         self.contacts.clear();
         let (mode, dim, half_cell) = step_integrate_phase(
             &mut self.bodies,
@@ -1926,9 +2190,13 @@ impl World {
             &mut self.contacts,
         );
 
-        step_solve_velocity(&mut self.contacts, &mut self.vel_buf, self.solver_iters);
-        step_writeback_vel(&mut self.bodies, &self.vel_buf);
-        step_solve_positions(&self.contacts, &mut self.bodies);
+        build_contact_chains(&self.prev_contacts, &mut self.chain_head, &mut self.chain_next);
+        step_match_contacts(&mut self.contacts, &self.prev_contacts, &self.chain_head, &self.chain_next);
+        step_warm_start(&self.contacts, &mut self.vel_buf);
+        step_solve_velocity(&mut self.contacts, &mut self.vel_buf, self.solver_iters, false);
+        step_move_bodies(&mut self.bodies, &self.vel_buf, true);
+        step_solve_velocity(&mut self.contacts, &mut self.vel_buf, RELAX_ITERS, true);
+        step_move_bodies(&mut self.bodies, &self.vel_buf, false);
         step_contain_all(&mut self.bodies, &self.cache);
     }
 }
@@ -1959,13 +2227,14 @@ fn step_integrate_phase(
 
     let mut i: usize = 0;
     while i < n {
-        let updated = bodies[i].integrate(gx, gy);
+        let updated = bodies[i].integrate_velocity(gx, gy);
         bodies[i] = updated;
         let bc = compute_body_cache(updated);
         cache[i] = bc;
         let vs = VelState {
             vx: updated.vx,
             vy: updated.vy,
+            // Must stay the same expression as `w0` in `step_move_bodies`.
             w_rad: clamp_i64(fp_mul(updated.omega, TWO_PI_Q16), -MAX_OMEGA_RAD, MAX_OMEGA_RAD),
             inv_m: updated.inv_mass,
             inv_i: updated.inv_inertia,
@@ -1973,7 +2242,11 @@ fn step_integrate_phase(
         };
         vel_buf[i] = vs;
 
-        if bc.min_x < 0 || bc.max_x > ARENA_W || bc.min_y < 0 || bc.max_y > ARENA_H {
+        if bc.min_x < WALL_MARGIN
+            || bc.max_x > ARENA_W - WALL_MARGIN
+            || bc.min_y < WALL_MARGIN
+            || bc.max_y > ARENA_H - WALL_MARGIN
+        {
             emit_wall_contacts(i, updated, vs, bc, contacts);
         }
 
@@ -2406,39 +2679,41 @@ fn step_broadphase_large(
 }
 
 #[total]
-fn solve_velocity_forward(contacts: &mut [Contact], vel_buf: &mut [VelState]) {
+fn solve_velocity_forward(contacts: &mut [Contact], vel_buf: &mut [VelState], relax: bool) {
     let num = contacts.len();
     let mut ci: usize = 0;
     while ci < num {
-        solve_contact_velocity(&mut contacts[ci], vel_buf);
+        solve_contact_velocity(&mut contacts[ci], vel_buf, relax);
         ci += 1;
     }
 }
 
 #[total]
-fn solve_velocity_backward(contacts: &mut [Contact], vel_buf: &mut [VelState]) {
+fn solve_velocity_backward(contacts: &mut [Contact], vel_buf: &mut [VelState], relax: bool) {
     let mut ci: usize = contacts.len();
     while ci > 0 {
         ci -= 1;
-        solve_contact_velocity(&mut contacts[ci], vel_buf);
+        solve_contact_velocity(&mut contacts[ci], vel_buf, relax);
     }
 }
 
 #[total]
-fn step_solve_velocity(contacts: &mut [Contact], vel_buf: &mut [VelState], solver_iters: usize) {
+fn step_solve_velocity(contacts: &mut [Contact], vel_buf: &mut [VelState], solver_iters: usize, relax: bool) {
     let mut iter: usize = 0;
     while iter < solver_iters {
         if (iter & 1) == 0 {
-            solve_velocity_forward(contacts, vel_buf);
+            solve_velocity_forward(contacts, vel_buf, relax);
         } else {
-            solve_velocity_backward(contacts, vel_buf);
+            solve_velocity_backward(contacts, vel_buf, relax);
         }
         iter += 1;
     }
 }
 
+/// Copy solver velocities back into the bodies. With `advance`, also move each body by one
+/// step of that velocity; without it, only the velocity is stored (used after the relax passes).
 #[total]
-fn step_writeback_vel(bodies: &mut [Body], vel_buf: &[VelState]) {
+fn step_move_bodies(bodies: &mut [Body], vel_buf: &[VelState], advance: bool) {
     let n = bodies.len();
     if vel_buf.len() < n {
         return;
@@ -2446,32 +2721,20 @@ fn step_writeback_vel(bodies: &mut [Body], vel_buf: &[VelState]) {
     let mut i: usize = 0;
     while i < n {
         let vs = vel_buf[i];
-        if vs.dirty != 0 {
-            let b = bodies[i];
-            let nvx = clamp_i64(vs.vx, -MAX_VEL, MAX_VEL);
-            let nvy = clamp_i64(vs.vy, -MAX_VEL, MAX_VEL);
-            let nomega = clamp_i64(fp_mul(vs.w_rad, INV_TWO_PI_Q16), -MAX_OMEGA, MAX_OMEGA);
-            bodies[i] = Body {
-                shape: b.shape,
-                x: b.x, y: b.y,
-                vx: nvx, vy: nvy,
-                angle: b.angle, omega: nomega,
-                hx: b.hx, hy: b.hy,
-                inv_mass: b.inv_mass, inv_inertia: b.inv_inertia,
-                friction: b.friction, restitution: b.restitution,
-            };
-        }
+        let b = bodies[i];
+        // Convert only the change of spin back to binary angle units. Converting the whole
+        // value there and back every step loses a little each time and makes bodies creep.
+        let w0 = clamp_i64(fp_mul(b.omega, TWO_PI_Q16), -MAX_OMEGA_RAD, MAX_OMEGA_RAD);
+        let dw = clamp_i64(vs.w_rad - w0, -FP_BOUND, FP_BOUND);
+        let nomega = clamp_i64(b.omega + fp_mul(dw, INV_TWO_PI_Q16), -MAX_OMEGA, MAX_OMEGA);
+        // `b.omega` now differs from what `vs.w_rad` was derived from; the relax passes go on
+        // from `vs.w_rad`, and the second call converts the remaining change the same way.
+        bodies[i] = if advance {
+            b.integrate_position(vs.vx, vs.vy, nomega)
+        } else {
+            b.with_velocity(vs.vx, vs.vy, nomega)
+        };
         i += 1;
-    }
-}
-
-#[total]
-fn step_solve_positions(contacts: &[Contact], bodies: &mut [Body]) {
-    let num = contacts.len();
-    let mut k: usize = 0;
-    while k < num {
-        solve_contact_position(&contacts[k], bodies);
-        k += 1;
     }
 }
 
@@ -2501,6 +2764,7 @@ fn step_contain_all(bodies: &mut [Body], cache: &[BodyCache]) {
                     hx: b.hx, hy: b.hy,
                     inv_mass: b.inv_mass, inv_inertia: b.inv_inertia,
                     friction: b.friction, restitution: b.restitution,
+                    angle_frac: b.angle_frac,
                 };
             }
         }
