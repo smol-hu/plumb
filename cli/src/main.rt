@@ -17,10 +17,13 @@ const USAGE: &str = "\
 plumb — deterministic 2D fixed-point rigid-body physics, written in Rattle
 
 USAGE:
-  plumb bench [scene] [STEPS]                         Time the scenes of bench/box2d_bench.c (all, pyramid_210, pyramid_820, mixed_5000, mixed_10000)
+  plumb bench [scene] [STEPS] [sleep|nosleep]         Time the scenes of bench/box2d_bench.c (all, pyramid_210, pyramid_820, mixed_5000, mixed_10000,
+                                                      stack_210, stack_820); sleeping is off unless `sleep` is given, as in the Box2D harness
   plumb verify-replay [N] [STEPS]                     Test snapshot/restore rollback and clean replay by checksum
-  plumb stack-test [ROWS] [TICKS]                     Let a box pyramid rest (no wrecking ball) and report how far it drifts
-  plumb momentum-test [N] [TICKS]                     Collide N bodies of mixed mass without gravity and check the total linear momentum every tick
+  plumb stack-test [ROWS] [TICKS] [sleep|nosleep]     Let a box pyramid rest (no wrecking ball) and report how far it drifts (sleeping on by default)
+  plumb sleep-test [ROWS]                             Let a pyramid fall asleep, hit it with a ball, let it fall asleep again, and check that
+                                                      waking every body by hand moves nothing (no body was left asleep in mid-air)
+  plumb momentum-test [N] [TICKS] [sleep]             Collide N bodies of mixed mass without gravity and check the total linear momentum every tick (sleeping off unless `sleep` is given)
   plumb pipe                                          Text commands on stdin, one JSON object per line on stdout
   plumb render <stack|pyramid|cascade|showcase|N> <F> <W> <H>
                                                       Stream 60fps P6 PPM frames to stdout
@@ -126,7 +129,8 @@ fn build_mixed_cascade_world(n: usize) -> World {
     world
 }
 
-fn run_bench_world(label: &str, mut world: World, steps: usize) {
+fn run_bench_world(label: &str, mut world: World, steps: usize, sleeping: bool) {
+    world.set_sleeping(sleeping);
     let count = world.bodies.len();
     let t0 = Instant::now();
     let mut s: usize = 0;
@@ -139,33 +143,41 @@ fn run_bench_world(label: &str, mut world: World, steps: usize) {
     let m_body_steps = ((count as f64) * (steps as f64)) / (elapsed * 1_000_000.0);
     let hash = world.checksum();
     println!(
-        "plumb    | {:<14} | N={:5} | steps={:4} | total={:.3}s | {:7.1} us/step | {:5.2}M body-steps/s | contacts={:6} | hash={:016x}",
-        label, count, steps, elapsed, us_per_step, m_body_steps, world.contact_count(), hash
+        "plumb    | {:<14} | N={:5} | steps={:4} | total={:.3}s | {:7.1} us/step | {:5.2}M body-steps/s | contacts={:6} | hash={:016x} | sleep={} asleep={}",
+        label, count, steps, elapsed, us_per_step, m_body_steps, world.contact_count(), hash,
+        if sleeping { "on" } else { "off" }, world.asleep_count()
     );
 }
 
 fn cmd_bench(args: &[String]) {
     let scene = args.get(2).map(|s| s.as_str()).unwrap_or("all");
     let steps: usize = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(300);
+    // Off by default: `bench/box2d_bench.c` also runs with sleeping off unless asked.
+    let sleeping = args.get(4).map(|s| s.as_str()) == Some("sleep");
 
     match scene {
         "all" => {
-            run_bench_world("pyramid_210", build_pyramid_world(20), steps);
-            run_bench_world("pyramid_820", build_pyramid_world(40), steps);
-            run_bench_world("mixed_5000", build_mixed_cascade_world(5000), steps);
-            run_bench_world("mixed_10000", build_mixed_cascade_world(10000), steps);
+            run_bench_world("pyramid_210", build_pyramid_world(20), steps, sleeping);
+            run_bench_world("pyramid_820", build_pyramid_world(40), steps, sleeping);
+            run_bench_world("mixed_5000", build_mixed_cascade_world(5000), steps, sleeping);
+            run_bench_world("mixed_10000", build_mixed_cascade_world(10000), steps, sleeping);
+            // The same pyramids left alone (no wrecking ball), for twice as long.
+            run_bench_world("stack_210", build_pyramid_only(20), steps * 2, sleeping);
+            run_bench_world("stack_820", build_pyramid_only(40), steps * 2, sleeping);
         }
-        "pyramid_210" => run_bench_world("pyramid_210", build_pyramid_world(20), steps),
-        "pyramid_820" => run_bench_world("pyramid_820", build_pyramid_world(40), steps),
-        "mixed_5000" => run_bench_world("mixed_5000", build_mixed_cascade_world(5000), steps),
-        "mixed_10000" => run_bench_world("mixed_10000", build_mixed_cascade_world(10000), steps),
+        "pyramid_210" => run_bench_world("pyramid_210", build_pyramid_world(20), steps, sleeping),
+        "pyramid_820" => run_bench_world("pyramid_820", build_pyramid_world(40), steps, sleeping),
+        "mixed_5000" => run_bench_world("mixed_5000", build_mixed_cascade_world(5000), steps, sleeping),
+        "mixed_10000" => run_bench_world("mixed_10000", build_mixed_cascade_world(10000), steps, sleeping),
+        "stack_210" => run_bench_world("stack_210", build_pyramid_only(20), steps, sleeping),
+        "stack_820" => run_bench_world("stack_820", build_pyramid_only(40), steps, sleeping),
         other => {
             if let Ok(n) = other.parse::<usize>() {
                 let label = format!("mixed_{}", n);
-                run_bench_world(label.as_str(), build_mixed_cascade_world(n), steps);
+                run_bench_world(label.as_str(), build_mixed_cascade_world(n), steps, sleeping);
             } else {
                 eprintln!(
-                    "Unknown bench scene '{}'. Expected: all, pyramid_210, pyramid_820, mixed_5000, mixed_10000",
+                    "Unknown bench scene '{}'. Expected: all, pyramid_210, pyramid_820, mixed_5000, mixed_10000, stack_210, stack_820",
                     other
                 );
                 std::process::exit(1);
@@ -174,22 +186,41 @@ fn cmd_bench(args: &[String]) {
     }
 }
 
-fn cmd_verify_replay(args: &[String]) {
-    let n: usize = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(2000);
-    let steps: usize = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(200);
+/// The world of a replay scene: 0 is the mixed cascade of `n` bodies, 1 is the 20-row pyramid
+/// with a slow heavy ball rolling toward it (so the snapshot is taken while the boxes are
+/// asleep, and the replay has to wake them at the same tick).
+fn build_replay_scene(kind: u8, n: usize) -> World {
+    if kind == 0 {
+        build_mixed_cascade_world(n)
+    } else {
+        let mut world = build_pyramid_only(20);
+        world.push(Body::new_circle(
+            60 * SCALE, ARENA_H - 23 * SCALE, 90 * SCALE, 0, 22 * SCALE,
+            SCALE / 4, (SCALE * 3) / 10, (SCALE * 4) / 10,
+        ));
+        world
+    }
+}
+
+/// One rollback and replay check. Returns (passed, checksum, contacts, bodies asleep at the
+/// rollback tick, fewest bodies asleep at any tick after it).
+fn replay_check(kind: u8, n: usize, steps: usize) -> (bool, u64, usize, usize, usize) {
     let mid = steps / 2;
 
     // 1. Step world 0..mid, capture snapshot, step mid..steps -> hash_a
-    let mut w1 = build_mixed_cascade_world(n);
+    let mut w1 = build_replay_scene(kind, n);
     let mut s: usize = 0;
     while s < mid {
         w1.step();
         s += 1;
     }
     let snap = w1.snapshot();
+    let asleep_at_mid = w1.asleep_count();
+    let mut fewest_asleep = asleep_at_mid;
     while s < steps {
         w1.step();
         s += 1;
+        fewest_asleep = fewest_asleep.min(w1.asleep_count());
     }
     let hash_a = w1.checksum();
 
@@ -203,7 +234,7 @@ fn cmd_verify_replay(args: &[String]) {
     let hash_b = w1.checksum();
 
     // 3. Independent clean world from scratch 0..steps -> hash_c
-    let mut w2 = build_mixed_cascade_world(n);
+    let mut w2 = build_replay_scene(kind, n);
     s = 0;
     while s < steps {
         w2.step();
@@ -213,7 +244,7 @@ fn cmd_verify_replay(args: &[String]) {
 
     // 4. Fresh world, snapshot + restore in place at the midpoint, then carry on -> hash_d.
     //    `snapshot_restore_roundtrip` is proved to leave the persistent state unchanged.
-    let mut w3 = build_mixed_cascade_world(n);
+    let mut w3 = build_replay_scene(kind, n);
     s = 0;
     while s < mid {
         w3.step();
@@ -228,16 +259,37 @@ fn cmd_verify_replay(args: &[String]) {
     }
     let hash_d = w3.checksum();
 
-    if hash_a == hash_b && hash_b == hash_c && hash_c == hash_d && before == after {
-        println!(
-            "PASS: rollback and replay checksums match (N={}, steps={}, rollback_tick={}, contacts={}, checksum={:016x})",
-            n, steps, mid, w1.contact_count(), hash_a
-        );
-    } else {
+    let passed = hash_a == hash_b && hash_b == hash_c && hash_c == hash_d && before == after;
+    if !passed {
         eprintln!(
             "FAIL: rollback/replay mismatch (run_a={:016x}, rollback_b={:016x}, clean_c={:016x}, roundtrip_d={:016x})",
             hash_a, hash_b, hash_c, hash_d
         );
+    }
+    (passed, hash_a, w1.contact_count(), asleep_at_mid, fewest_asleep)
+}
+
+fn cmd_verify_replay(args: &[String]) {
+    let n: usize = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(2000);
+    let steps: usize = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(200);
+
+    let (ok_a, hash_a, contacts_a, asleep_a, _) = replay_check(0, n, steps);
+    if ok_a {
+        println!(
+            "PASS: rollback and replay checksums match (N={}, steps={}, rollback_tick={}, asleep_at_rollback={}, contacts={}, checksum={:016x})",
+            n, steps, steps / 2, asleep_a, contacts_a, hash_a
+        );
+    }
+    // The sleeping scene: boxes of the pyramid are asleep at the rollback tick, and the ball
+    // wakes them during the replayed half.
+    let (ok_b, hash_b, contacts_b, asleep_b, asleep_end) = replay_check(1, 0, 500);
+    if ok_b {
+        println!(
+            "PASS: rollback and replay checksums match with sleeping bodies (pyramid_210 and a slow ball, steps=500, rollback_tick=250, asleep_at_rollback={}, fewest_asleep_after={}, contacts={}, checksum={:016x})",
+            asleep_b, asleep_end, contacts_b, hash_b
+        );
+    }
+    if !(ok_a && ok_b) {
         std::process::exit(1);
     }
 }
@@ -265,7 +317,9 @@ fn cmd_stack_test(args: &[String]) {
         eprintln!("ROWS must be in 1..=60");
         std::process::exit(2);
     }
+    let sleeping = args.get(4).map(|s| s.as_str()) != Some("nosleep");
     let mut world = build_pyramid_only(rows);
+    world.set_sleeping(sleeping);
     let n = world.bodies.len();
     let top = n - 1;
     let mut x0: Vec<i64> = Vec::new();
@@ -277,11 +331,24 @@ fn cmd_stack_test(args: &[String]) {
         i += 1;
     }
 
+    let mut all_asleep_at: Option<usize> = None;
+    let mut first_asleep_at: Option<usize> = None;
+    let t0 = Instant::now();
     let mut s: usize = 0;
     while s < ticks {
         world.step();
         s += 1;
+        if sleeping && all_asleep_at.is_none() {
+            let asleep = world.asleep_count();
+            if asleep > 0 && first_asleep_at.is_none() {
+                first_asleep_at = Some(s);
+            }
+            if asleep == n {
+                all_asleep_at = Some(s);
+            }
+        }
     }
+    let us_per_step = (t0.elapsed().as_secs_f64() * 1_000_000.0) / (ticks as f64);
 
     let mut max_dx: i64 = 0;
     let mut max_dy: i64 = 0;
@@ -314,6 +381,14 @@ fn cmd_stack_test(args: &[String]) {
     println!("  max tilt of any box    {} / 65536 of a turn", max_tilt);
     println!("  max speed at the end   {} units/s", fmt_units(max_speed));
     println!("  contact points         {}", world.contact_count());
+    println!("  sleeping               {}", if sleeping { "on" } else { "off" });
+    println!("  asleep at the end      {} of {} boxes", world.asleep_count(), n);
+    match (first_asleep_at, all_asleep_at) {
+        (Some(f), Some(a)) => println!("  first box asleep       tick {}, all asleep from tick {}", f, a),
+        (Some(f), None) => println!("  first box asleep       tick {}, never all asleep", f),
+        _ => println!("  first box asleep       never"),
+    }
+    println!("  time                   {:.1} us/step over {} ticks", us_per_step, ticks);
     println!("  checksum               {:016x}", world.checksum());
 
     // STANDING: no box moved sideways by more than a quarter of a box, sank by more than a
@@ -329,6 +404,121 @@ fn cmd_stack_test(args: &[String]) {
         std::process::exit(1);
     } else {
         println!("RESULT: COLLAPSED");
+        std::process::exit(1);
+    }
+}
+
+/// Step until every dynamic body is asleep, at most `limit` ticks. Returns the ticks taken.
+fn step_until_all_asleep(world: &mut World, limit: usize) -> Option<usize> {
+    let dynamic = world.bodies.iter().filter(|b| b.inv_mass > 0).count();
+    let mut t: usize = 0;
+    while t < limit {
+        world.step();
+        t += 1;
+        if world.asleep_count() == dynamic {
+            return Some(t);
+        }
+    }
+    None
+}
+
+/// Switch sleeping off, so that every body wakes, run `ticks` more ticks, and return how far
+/// the sleeper that moved most has moved (only bodies that were asleep count). A pile that was
+/// truly at rest barely moves; a body that had been left asleep with nothing under it would
+/// fall. Sleeping is switched back on.
+fn settle_check(world: &mut World, ticks: usize) -> i64 {
+    let x0: Vec<i64> = world.bodies.iter().map(|b| b.x).collect();
+    let y0: Vec<i64> = world.bodies.iter().map(|b| b.y).collect();
+    let was_asleep: Vec<bool> = world.bodies.iter().map(|b| b.asleep).collect();
+    world.set_sleeping(false);
+    let mut t: usize = 0;
+    while t < ticks {
+        world.step();
+        t += 1;
+    }
+    world.set_sleeping(true);
+    let mut worst: i64 = 0;
+    for (i, b) in world.bodies.iter().enumerate() {
+        if was_asleep[i] {
+            worst = worst.max(abs64(b.x - x0[i])).max(abs64(b.y - y0[i]));
+        }
+    }
+    worst
+}
+
+fn cmd_sleep_test(args: &[String]) {
+    let rows: usize = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(20);
+    if rows == 0 || rows > 60 {
+        eprintln!("ROWS must be in 1..=60");
+        std::process::exit(2);
+    }
+    let mut ok = true;
+    let mut world = build_pyramid_only(rows);
+    let n = world.bodies.len();
+    println!("sleep-test: rows={} boxes={} dt=1/64", rows, n);
+
+    // 1. The resting pyramid falls asleep.
+    match step_until_all_asleep(&mut world, 3000) {
+        Some(t) => println!("  1. pyramid at rest          all {} boxes asleep after {} ticks", n, t),
+        None => {
+            println!("  1. pyramid at rest          NOT all asleep after 3000 ticks ({} of {})", world.asleep_count(), n);
+            ok = false;
+        }
+    }
+    let mut probe = World::new(world.gx, world.gy, world.solver_iters);
+    for b in world.bodies.iter() {
+        probe.push(*b);
+    }
+    let moved = settle_check(&mut probe, 200);
+    println!("     woken by hand            largest move of a sleeper in 200 ticks: {} units", fmt_units(moved));
+    if moved > SCALE {
+        ok = false;
+    }
+
+    // 2. A wrecking ball arrives. Everything it reaches, directly or through other boxes, wakes.
+    world.push(Body::new_circle(
+        80 * SCALE, ARENA_H - 120 * SCALE, 260 * SCALE, -40 * SCALE, 22 * SCALE,
+        SCALE / 4, (SCALE * 3) / 10, (SCALE * 4) / 10,
+    ));
+    let mut first_wake: Option<usize> = None;
+    let mut min_asleep = n;
+    let mut t: usize = 0;
+    while t < 400 {
+        world.step();
+        t += 1;
+        let asleep = world.asleep_count();
+        if asleep < n && first_wake.is_none() {
+            first_wake = Some(t);
+        }
+        min_asleep = min_asleep.min(asleep);
+    }
+    match first_wake {
+        Some(w) => println!("  2. wrecking ball            first box woke at tick {}, at most {} of {} awake at once", w, n - min_asleep, n),
+        None => {
+            println!("  2. wrecking ball            no box woke in 400 ticks");
+            ok = false;
+        }
+    }
+
+    // 3. The wreck comes to rest and falls asleep again; waking it by hand must move nothing.
+    //    (A ball that is still rolling slowly may stay awake; only sleepers are checked.)
+    match step_until_all_asleep(&mut world, 3000) {
+        Some(t2) => println!("  3. wreck at rest            all {} bodies asleep after {} more ticks", n + 1, t2),
+        None => println!("  3. wreck at rest            {} of {} bodies asleep after 3000 more ticks", world.asleep_count(), n + 1),
+    }
+    if world.asleep_count() * 2 < n {
+        ok = false;
+    }
+    let moved = settle_check(&mut world, 200);
+    println!("     woken by hand            largest move of a sleeper in 200 ticks: {} units", fmt_units(moved));
+    if moved > SCALE {
+        ok = false;
+    }
+    println!("  checksum                    {:016x}", world.checksum());
+    if ok {
+        println!("RESULT: PASS (bodies fall asleep, wake when hit, and none was left asleep without support)");
+    } else {
+        println!("RESULT: FAIL");
         std::process::exit(1);
     }
 }
@@ -359,6 +549,9 @@ fn cmd_momentum_test(args: &[String]) {
         std::process::exit(2);
     }
     let mut world = World::new(0, 0, 4);
+    // Putting a slow body to sleep drops what momentum it has left, and without gravity a
+    // slowly drifting body is exactly what would fall asleep. So sleeping is off here.
+    world.set_sleeping(args.get(4).map(|s| s.as_str()) == Some("sleep"));
     // 1, 2, 3, 4, 0.5, 0.75 and 7 units of mass (inverse masses in Q16.16).
     let inv_masses: [i64; 7] = [SCALE, SCALE / 2, SCALE / 3, SCALE / 4, 2 * SCALE, (SCALE * 4) / 3, SCALE / 7];
     let mut seed: u64 = 0x5EED_0F_A_C0FFEE;
@@ -1731,6 +1924,7 @@ fn main() {
         "verify-replay" => cmd_verify_replay(&args),
         "stack-test" => cmd_stack_test(&args),
         "momentum-test" => cmd_momentum_test(&args),
+        "sleep-test" => cmd_sleep_test(&args),
         "pipe" => cmd_pipe(),
         "render" => cmd_render(&args),
         _ => eprint!("{USAGE}"),

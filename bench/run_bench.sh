@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Run the four benchmark scenes in Box2D v3 and in plumb, RUNS times each, and print the best
-# (lowest) us/step per scene. Usage: ./bench/run_bench.sh [RUNS]   (default 7)
+# Run the six benchmark scenes in Box2D v3 and in plumb, RUNS times each, and print the best
+# (lowest) us/step per scene, first with sleeping off in both engines and then with it on. Usage: ./bench/run_bench.sh [RUNS]   (default 7)
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -31,16 +31,20 @@ best() {
 }
 
 echo "host: $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2 | sed 's/^ //'), $(uname -sr)"
-echo "runs per engine: $RUNS, single thread, dt = 1/64 s, 300 steps per run"
+echo "runs per engine: $RUNS, single thread, dt = 1/64 s, 300 steps per run (600 for the stack_* scenes)"
 echo
-echo "=== 1. Box2D v3 (gcc -O3 -march=native): 4 substeps, warm starting, relax, CCD on ==="
+echo "=== 1. Box2D v3 (gcc -O3 -march=native): 4 substeps, warm starting, relax, CCD on, sleeping off ==="
 best "box2d_v3 (default, CCD on)" ./bench/box2d_bench
 echo
-echo "=== 2. Box2D v3, continuous collision off (closest configuration to plumb) ==="
+echo "=== 2. Box2D v3, continuous collision off, sleeping off (closest configuration to plumb) ==="
 best "box2d_v3 (CCD off)" env PLUMB_BENCH_NO_CCD=1 ./bench/box2d_bench
 echo
-echo "=== 3. plumb (Rattle -O3 whole-program): 4 solver passes + 4 relax passes, warm starting, no CCD ==="
-best "plumb" ./bazel-bin/cli/plumb bench
+echo "=== 3. plumb (Rattle -O3 whole-program): 4 solver passes + 4 relax passes, warm starting, no CCD, sleeping off ==="
+best "plumb" ./bazel-bin/cli/plumb bench all 300 nosleep
 echo
-echo "=== 4. Snapshot/restore rollback test ==="
+echo "=== 4. Both with sleeping on (Box2D: CCD off, enableSleep; plumb: default) ==="
+best "box2d_v3 (CCD off, sleep)" env PLUMB_BENCH_NO_CCD=1 PLUMB_BENCH_SLEEP=1 ./bench/box2d_bench
+best "plumb (sleep)" ./bazel-bin/cli/plumb bench all 300 sleep
+echo
+echo "=== 5. Snapshot/restore rollback test ==="
 ./bazel-bin/cli/plumb verify-replay 2000 300
