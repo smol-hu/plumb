@@ -2,7 +2,7 @@
 -- SPDX-License-Identifier: Apache-2.0
 --
 -- Formal mathematical specifications for `plumb_core`:
--- a deterministic, fixed-point (Q16.16) 2D rigid-body physics engine verified in Rattle.
+-- a deterministic, fixed-point (Q16.16) 2D rigid-body physics engine written in Rattle.
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from RattleGenerated.Prelude use
@@ -63,7 +63,7 @@ ValidUnit u = ((pos 0 -ℤ SCALE) ≤ℤ u) × (u ≤ℤ SCALE)
 abbrev pub IsISqrt : ℕ → ℕ → Type 0
 IsISqrt n r = (r * r ≤ n) × (n < (suc r) * (suc r))
 
--- Exact specification of grid cell index safety (zero runtime bounds checks).
+-- Grid cell coordinates are inside the grid.
 abbrev pub ValidCell : ℕ → ℕ → Type 0
 ValidCell cx cy = (cx < GRID_DIM) × (cy < GRID_DIM)
 

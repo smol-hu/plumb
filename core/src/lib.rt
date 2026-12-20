@@ -1,20 +1,25 @@
 // Copyright 2026 plumb contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! `plumb_core`: Formally verified, deterministic Q16.16 fixed-point 2D rigid-body physics.
+//! `plumb_core`: deterministic Q16.16 fixed-point 2D rigid-body physics.
 //!
-//! Core guarantees checked by Rattle/AnTT down to x86-64 machine code:
-//! 1. Zero floats, zero NaNs, zero integer overflow, zero division-by-zero (`#[total]`).
-//! 2. Every `Body` carries compile-time ghost invariants proving strict arena containment,
-//!    bounded extents/velocities/angles/masses/materials (physical blowup is unrepresentable).
-//! 3. Full 2D rigid-body dynamics: Circles and rotated OBBs, deterministic integer trig LUT,
-//!    4-corner OBB vs 4 Arena Walls, Circle-Circle, OBB-Circle, and SAT 2-point OBB-OBB
-//!    contact manifolds (with axis-aligned fast path) solved via Sequential Impulse
-//!    (Baumgarte bias + restitution + Coulomb friction + r x J torque, precomputed effective
-//!    masses at contact creation with zero inner-loop divisions, L2-resident `VelState` buffer).
-//! 4. O(N) adaptive up-to-128x128 spatial grid broadphase (flat zero-alloc counting sort,
-//!    5-cell half-stencil, sequential L1-friendly AABB cache, separate `large_ids` path) and
-//!    bit-exact rollback netcode (`Snapshot`, `World::snapshot`, `World::restore`, `checksum`).
+//! What Rattle/AnTT checks for every function here (all are `#[total]`):
+//! 1. No integer overflow, division by zero, out-of-range shift or cast, out-of-bounds index
+//!    or panic, and every loop terminates. There is no floating-point code.
+//! 2. The `ghost` invariants: every stored quantity stays in its stated range (positions inside
+//!    the arena, bounded extents, velocities, angles, masses, materials, impulses).
+//! 3. `isqrt_u64` meets its specification, and `snapshot` / `restore` copy the persistent state
+//!    exactly (`World::snapshot_restore_roundtrip`).
+//!
+//! What it does not check: that the physics is right. `World::step` has no functional
+//! specification. Much of the range safety comes from clamping values, and many index proofs
+//! rest on hand-written guards (`if id < n`) that skip silently if they ever fail. There is no
+//! continuous collision detection, so fast bodies can pass through each other.
+//!
+//! One step: apply gravity to velocities; find contacts where the bodies are (uniform grid
+//! broadphase, circle / box narrowphase with a SAT two-point manifold); carry over last step's
+//! impulses for contact points that persist (warm starting); run `solver_iters` sequential-impulse
+//! passes with push-out; move the bodies; run `RELAX_ITERS` passes without push-out.
 
 #![targets("x86_64-linux")]
 
@@ -1939,6 +1944,56 @@ fn contacts_checksum(seed: u64, contacts: &[Contact]) -> u64 {
     h
 }
 
+/// An exact copy of a list of bodies.
+#[total]
+fn copy_bodies(src: &[Body]) -> Vec<Body>
+    ensures { result ≡ src.now }
+{
+    let mut out = Vec::new();
+    for &b in src {
+        out.push(b);
+    }
+    out
+}
+
+/// An exact copy of a list of contacts.
+#[total]
+fn copy_contacts(src: &[Contact]) -> Vec<Contact>
+    ensures { result ≡ src.now }
+{
+    let mut out = Vec::new();
+    for &c in src {
+        out.push(c);
+    }
+    out
+}
+
+/// Resize the per-body scratch buffers for `n` bodies. Their contents are rebuilt by `step`.
+#[total]
+fn reset_scratch(
+    n: usize,
+    sorted_ids: &mut Vec<usize>,
+    sorted_entries: &mut Vec<SortedEntry>,
+    cache: &mut Vec<BodyCache>,
+    vel_buf: &mut Vec<VelState>,
+    chain_head: &mut Vec<usize>,
+) {
+    sorted_ids.clear();
+    sorted_entries.clear();
+    cache.clear();
+    vel_buf.clear();
+    chain_head.clear();
+    let mut i: usize = 0;
+    while i < n {
+        sorted_ids.push(0);
+        sorted_entries.push(empty_sorted_entry());
+        cache.push(empty_body_cache());
+        vel_buf.push(empty_vel_state());
+        chain_head.push(0);
+        i += 1;
+    }
+}
+
 /// Rollback snapshot: the tick, the bodies, and the contacts of the last step. The contacts
 /// carry the accumulated impulses that the next step warm-starts from, so they are part of the
 /// state: leaving them out would make a restored world step differently.
@@ -2036,58 +2091,63 @@ impl World {
         self.chain_head.push(0);
     }
 
-    /// Capture a bit-exact rollback snapshot of the current simulation state.
+    /// Capture a rollback snapshot of the persistent state.
+    /// Proved: the snapshot holds exactly this world's tick, bodies and contacts.
     #[total]
-    pub fn snapshot(&self) -> Snapshot {
-        let mut copy = Vec::new();
-        let mut i: usize = 0;
-        while i < self.bodies.len() {
-            copy.push(self.bodies[i]);
-            i += 1;
-        }
-        let mut contacts = Vec::new();
-        let mut k: usize = 0;
-        while k < self.contacts.len() {
-            contacts.push(self.contacts[k]);
-            k += 1;
-        }
+    pub fn snapshot(&self) -> Snapshot
+        ensures tick { result.tick ≡ self.now.tick }
+        ensures bodies { result.bodies ≡ self.now.bodies }
+        ensures contacts { result.contacts ≡ self.now.contacts }
+    {
         Snapshot {
             tick: self.tick,
-            bodies: copy,
-            contacts,
+            bodies: copy_bodies(&self.bodies),
+            contacts: copy_contacts(&self.contacts),
         }
     }
 
-    /// Restore the world to a previously captured `Snapshot`, resizing internal broadphase buffers
-    /// so subsequent `step()` calls reproduce the exact bit-identical trajectory.
+    /// Restore the world to a previously captured `Snapshot` and resize the scratch buffers.
+    /// Proved: afterwards the tick, bodies and contacts are exactly the snapshot's, and
+    /// gravity and the iteration count are untouched.
     #[total]
-    pub fn restore(&mut self, snap: &Snapshot) {
-        self.tick = snap.tick;
-        self.bodies.clear();
-        self.sorted_ids.clear();
-        self.sorted_entries.clear();
-        self.cache.clear();
-        self.vel_buf.clear();
+    pub fn restore(&mut self, snap: &Snapshot)
+        ensures tick { self.new.tick ≡ snap.now.tick }
+        ensures bodies { self.new.bodies ≡ snap.now.bodies }
+        ensures contacts { self.new.contacts ≡ snap.now.contacts }
+        ensures gx { self.new.gx ≡ self.old.gx }
+        ensures gy { self.new.gy ≡ self.old.gy }
+        ensures iters { self.new.solver_iters ≡ self.old.solver_iters }
+    {
+        reset_scratch(
+            snap.bodies.len(),
+            &mut self.sorted_ids,
+            &mut self.sorted_entries,
+            &mut self.cache,
+            &mut self.vel_buf,
+            &mut self.chain_head,
+        );
         self.large_ids.clear();
-        self.contacts.clear();
         self.prev_contacts.clear();
-        self.chain_head.clear();
         self.chain_next.clear();
-        let mut i: usize = 0;
-        while i < snap.bodies.len() {
-            self.bodies.push(snap.bodies[i]);
-            self.sorted_ids.push(0);
-            self.sorted_entries.push(empty_sorted_entry());
-            self.cache.push(empty_body_cache());
-            self.vel_buf.push(empty_vel_state());
-            self.chain_head.push(0);
-            i += 1;
-        }
-        let mut k: usize = 0;
-        while k < snap.contacts.len() {
-            self.contacts.push(snap.contacts[k]);
-            k += 1;
-        }
+        self.tick = snap.tick;
+        self.bodies = copy_bodies(&snap.bodies);
+        self.contacts = copy_contacts(&snap.contacts);
+    }
+
+    /// The rollback theorem: taking a snapshot and restoring it at once leaves the persistent
+    /// state (tick, bodies, contacts with their warm-start impulses, gravity, iteration count)
+    /// exactly as it was. The scratch buffers are rebuilt, and are not covered.
+    #[total]
+    pub fn snapshot_restore_roundtrip(&mut self)
+        ensures tick { self.new.tick ≡ self.old.tick }
+        ensures bodies { self.new.bodies ≡ self.old.bodies }
+        ensures contacts { self.new.contacts ≡ self.old.contacts }
+        ensures gx { self.new.gx ≡ self.old.gx }
+        ensures gy { self.new.gy ≡ self.old.gy }
+        ensures iters { self.new.solver_iters ≡ self.old.solver_iters }
+    {
+        let snap = self.snapshot();
+        self.restore(&snap);
     }
 
     /// Deterministic FNV-1a checksum of the whole persistent state: the tick, every body's

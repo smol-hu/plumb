@@ -5,13 +5,13 @@ from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
-from RattleGenerated.Prelude use length, pos, ⊤, ℤ, ◌-ℤ◌, ◌≡◌, ◌≤ℤ◌
+from RattleGenerated.Prelude use length, pos, ⊤, ℤ, ◌++◌, ◌-ℤ◌, ◌≡◌, ◌≤ℤ◌
 from Rattle.plumb_core.crate.given use
     bodies_checksum-given, build_contact_chains-given, check_large_vs_cell-given,
     check_large_vs_grid-given, check_neighbor_cell_pairs-given, check_self_cell_pairs-given,
     clip_and_emit_obb_manifold-given, contacts_checksum-given, emit_wall_contacts-given,
-    find_prev_impulse-given, impl-World-new-given, impl-World-restore-given,
-    impl-World-snapshot-given, isqrt_u64-given, solve_velocity_backward-given,
+    copy_bodies-given, copy_contacts-given, find_prev_impulse-given, impl-World-new-given,
+    isqrt_u64-given, reset_scratch-given, solve_velocity_backward-given,
     solve_velocity_forward-given, step_broadphase_grid-given, step_broadphase_large-given,
     step_clear_grid-given, step_contain_all-given, step_count_grid-given,
     step_integrate_phase-given, step_match_contacts-given, step_move_bodies-given,
@@ -35,20 +35,20 @@ impl-World-new = record {
   loop-i-measure = λ now. GRID_CELLS - now.i;
 }
 
-abbrev pub impl-World-snapshot {𝓁} : impl-World-snapshot-given {𝓁, _}
-impl-World-snapshot = record {
-  loop-i = λ now. ⊤;
-  loop-i-measure = λ now. length now.self.bodies - now.i;
-  loop-k = λ now. ⊤;
-  loop-k-measure = λ now. length now.self.contacts - now.k;
+abbrev pub copy_bodies {𝓁} : copy_bodies-given {𝓁, _}
+copy_bodies = record {
+  loop-b = λ now. now.out ++ now.b-iterator ≡ now.src.now;
 }
 
-abbrev pub impl-World-restore {𝓁} : impl-World-restore-given {𝓁, _}
-impl-World-restore = record {
+abbrev pub copy_contacts {𝓁} : copy_contacts-given {𝓁, _}
+copy_contacts = record {
+  loop-c = λ now. now.out ++ now.c-iterator ≡ now.src.now;
+}
+
+abbrev pub reset_scratch {𝓁} : reset_scratch-given {𝓁, _}
+reset_scratch = record {
   loop-i = λ now. ⊤;
-  loop-i-measure = λ now. length now.snap.bodies - now.i;
-  loop-k = λ now. ⊤;
-  loop-k-measure = λ now. length now.snap.contacts - now.k;
+  loop-i-measure = λ now. now.n - now.i;
 }
 
 abbrev pub bodies_checksum {𝓁} : bodies_checksum-given {𝓁, _}

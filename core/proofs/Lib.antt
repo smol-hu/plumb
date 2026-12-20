@@ -1,4 +1,9 @@
 -- Copyright 2026 plumb contributors
 -- SPDX-License-Identifier: Apache-2.0
 
-pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.core.specs.Lemmas.Auto use auto
+from std.List use append-nil, append_assoc
+
+-- `auto` proves the range and bounds goals. The two list laws are what the exact-copy loops
+-- (`copy_bodies`, `copy_contacts`) need for the snapshot/restore theorem.
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
