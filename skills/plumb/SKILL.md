@@ -1,6 +1,6 @@
 ---
 name: plumb
-description: Drive the formally verified deterministic 2D rigid-body physics engine `plumb` via `plumb pipe` (JSONL), verify bit-exact rollback determinism with `verify-replay`, benchmark against Box2D v3, render showcase videos, and edit `core/` safely with Anthropic Rattle contracts and AnTT proofs.
+description: Drive the deterministic fixed-point 2D rigid-body physics engine `plumb` via `plumb pipe` (JSONL), verify bit-exact rollback determinism with `verify-replay`, benchmark against Box2D v3, render showcase videos, and edit `core/` safely with Anthropic Rattle contracts and AnTT proofs.
 ---
 
 # `plumb` Agent Skill
@@ -18,13 +18,13 @@ bazel build //cli:plumb         # Build whole-program -O3 verified binary
 
 ## 1. Driving `plumb pipe` (Stdin/Stdout JSONL Streaming)
 
-`./bazel-bin/cli/plumb pipe` is a headless, zero-GUI newline-delimited JSON (JSONL) server over `stdin`/`stdout` for RL rollouts, trajectory search, and automated testing.
+`./bazel-bin/cli/plumb pipe` is a headless server for rollouts, trajectory search and automated testing. It reads plain-text commands on `stdin` and writes one JSON object per line on `stdout`. A number with a decimal point is in world units; a bare integer is a raw Q16.16 value (`65536` = 1 unit).
 
 ### Workflow
 
 1. **Inspect the active protocol in `cli/src/main.rt`** before writing a client script to confirm exact JSON command names and field schemas in the current checkout.
 2. **Spawn one persistent process** (`./bazel-bin/cli/plumb pipe`) with line-buffered `stdin`/`stdout` so you avoid process startup overhead between steps.
-3. **Send one JSON object per line** (`\n`-terminated) and read one JSON response line per request:
+3. **Send one text command per line** (`init`, `box`, `circle`, `step`, `snapshot`, `restore`, `dump`, `quit`) and read one JSON response line per command:
    - Initialize or reset a scene (or spawn OBB / circle bodies).
    - Advance physics with step commands (`dt = 1/64s`, Q16.16 fixed-point).
    - Apply control actions (impulses, velocities, spawns).
@@ -42,7 +42,7 @@ Run the built-in rollback verifier after any physics, solver, or state-layout ch
 
 - Runs a 2,000-body simulation for 300 steps straight through (reference trajectory).
 - Runs a second simulation that takes a mid-simulation `snapshot()`, continues/perturbs state, calls `restore()`, and finishes stepping to tick 300.
-- Asserts 100% bit-exact 64-bit checksum equality and exits non-zero on any mismatch.
+- Compares the 64-bit checksums and exits non-zero on any mismatch. This is a test on one scene, not a proof of determinism.
 
 If `verify-replay` fails:
 - Check that every field on `World` and `Body` (including rotational state, solver scratch/persistent fields, or RNG/tick state) is saved in `snapshot()`, restored in `restore()`, and cleared or re-derived deterministically during `step()`.
@@ -60,7 +60,7 @@ This runs:
 2. `./bazel-bin/cli/plumb bench`
 3. `./bazel-bin/cli/plumb verify-replay 2000 300`
 
-When reporting benchmark comparisons, always include the honest scope disclosure: `plumb` v0.1 compares 2D rotating OBB + circle stacking/cascades with Coulomb friction and a 4-iteration impulse solver, and does not yet implement Box2D v3's joints, continuous collision detection (CCD), >4-vertex convex polygons, or sleep islands.
+When reporting benchmark comparisons, always include the scope: `plumb` v0.1 has boxes and circles only, no joints, no continuous collision detection (so fast bodies can tunnel), no sleeping, and does less solver work per step than Box2D v3 (see the table in `README.md`). Box2D v3.1+ is also deterministic across platforms. Only publish figures listed in `LAUNCH_NOTES.md`.
 
 ## 4. Rendering Visual Showcase Checks
 
@@ -84,8 +84,8 @@ When modifying `core/src/lib.rt`, `core/specs/Lib.antt`, or `core/proofs/`:
 2. **Respect `Body` `ghost` invariants (0 runtime bytes):**
    - Keep coordinates, velocities, half-extents/radius, and inverse mass clamped within the `ghost` bounds checked by AnTT.
    - If you add a new bounded invariant field to `Body`, declare its bounds in `core/specs/Lib.antt` and prove preservation in `Body::new` and `Body::integrate`.
-3. **Preserve bounds-check-free spatial grid indexing:**
-   - Always map coordinates through `cell_coord` (`< GRID_DIM`) and `cell_index` (`< GRID_CELLS`).
+3. **Keep every index proved in bounds:**
+   - Rattle inserts no run-time bounds checks; each index is a proof obligation. Existing code often uses a hand-written guard (`if idx < len`) that skips silently. Prefer an invariant to a new guard.
 4. **Use Unix LF line endings only** (`\n`, never `\r\n`) across all `.rt`, `.antt`, `.sh`, and `.md` files.
 
 ## Completion Checklist

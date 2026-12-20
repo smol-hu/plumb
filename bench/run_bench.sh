@@ -14,11 +14,11 @@ if [ ! -x "./bazel-bin/cli/plumb" ]; then
   exit 1
 fi
 
-echo "=== 1. Official Box2D v3 (C17, gcc -O3 -march=native, 4 substeps, dt=1/64s, 300 steps) ==="
+echo "=== 1. Box2D v3 (C17, gcc -O3 -march=native, 4 substeps, CCD on, dt=1/64s, 300 steps) ==="
 ./bench/box2d_bench
 echo ""
-echo "=== 2. plumb (Anthropic Rattle, -O3 whole-program, formally verified to x86-64 bytes) ==="
+echo "=== 2. plumb (Rattle -O3 whole-program, 4 velocity iterations, no CCD, dt=1/64s, 300 steps) ==="
 ./bazel-bin/cli/plumb bench
 echo ""
-echo "=== 3. Bit-Exact Snapshot/Restore Rollback Verification ==="
+echo "=== 3. Snapshot/restore rollback test ==="
 ./bazel-bin/cli/plumb verify-replay 2000 300

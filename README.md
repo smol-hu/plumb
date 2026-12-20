@@ -1,104 +1,105 @@
 # plumb
 
-**A formally verified, bit-exact deterministic 2D rigid-body physics engine (rotating OBBs, circles, Coulomb friction, box stacking) written in [Anthropic Rattle](https://github.com/anthropics/rattle).**
+**A deterministic 2D rigid-body physics engine (rotating boxes, circles, Coulomb friction, box stacking) in pure Q16.16 fixed-point, written in [Rattle](https://github.com/anthropics/rattle) and machine-checked to be free of overflow, division by zero, out-of-bounds access, panics and non-termination.**
 
-Built for **rollback netcode**, **headless RL / AI-agent simulation**, and **deterministic replay verification** — compiled to a **369 KB** static x86-64 Linux binary with **0 floats, 0 runtime bounds checks, 0 axioms, and 0 `unsafe` blocks**, formally verified down to x86-64 machine bytes.
+Built for rollback netcode, headless simulation and replay verification. The whole CLI (engine, benchmark, JSONL pipe, software renderer) is one static x86-64 Linux binary of about 377 kB.
 
-<p align="center">
-  <img src="docs/plumb_demo.gif" width="480" alt="plumb 60fps showcase: rotating OBB pyramid smash & 5,000 rigid-body funnel cascade" />
-</p>
+> Rattle is a research preview released on 2026-12-17. Everything below that says "proved" means "accepted by the Rattle/AnTT toolchain", and rests on [its trusted base](https://github.com/anthropics/rattle/blob/main/rattle/docs/THREAT_MODEL.md). `plumb` is v0.1 and has not been used in a shipped game.
 
-## Why `plumb`?
+## What is proved, and what is not
 
-Most 2D physics engines force a tradeoff: float engines are fast but drift across CPUs and can hit `NaN`, while verified/fixed-point engines are safe but slow.
+The build is the proof: `bazel build //cli:plumb` fails unless every proof obligation checks. The last clean run is recorded in [`proofs/`](proofs/), and [`scripts/verify_clean.sh`](scripts/verify_clean.sh) reproduces it.
 
-In `plumb`, every `Body` carries compile-time **zero-cost `ghost` invariants** (41 ghost invariants across `Body`, `BodyCache`, `VelState`, `Contact`, and `World` — **0 bytes at runtime**):
+**Proved, for every input** (all of `core/`, where every function is `#[total]`):
 
-```rattle
-#[derive(Copy, Clone, Drop)]
-pub struct Body {
-    pub shape: u8,
-    pub x: i64, pub y: i64,
-    pub vx: i64, pub vy: i64,
-    pub angle: i64, pub omega: i64,
-    pub hx: i64, pub hy: i64,
-    pub inv_mass: i64, pub inv_inertia: i64,
-    pub friction: i64, pub restitution: i64,
-    ghost hx_ok:  { types.MIN_EXTENT ≤ℤ hx × hx ≤ℤ types.MAX_EXTENT },
-    ghost x_ok:   { pos 0 ≤ℤ x × x ≤ℤ types.ARENA_W },
-    ghost vx_ok:  { (pos 0 -ℤ types.MAX_VEL) ≤ℤ vx × vx ≤ℤ types.MAX_VEL },
-    ghost ang_ok: { pos 0 ≤ℤ angle × angle <ℤ types.ANGLE_FULL },
-    // ... 41 ghost invariants total; wall tunneling & velocity overflow don't compile
-}
-```
+- **No integer overflow, no division by zero, no out-of-range shift or cast, no out-of-bounds index, no panic.** Rattle inserts no run-time checks for these; each one is a proof obligation.
+- **Termination.** Every loop has a decreasing measure, so `World::step` always returns.
+- **No undefined behavior in the whole executable**, with 0 axioms, 0 `unsafe`, 0 `unproved` modules and no foreign code.
+- **Value ranges.** 41 `ghost` invariants on `Body`, `BodyCache`, `VelState`, `Contact` and `World` bound every stored quantity: a body's centre stays inside the arena, speeds stay under `MAX_VEL`, angles stay in `[0, 65536)`, and so on. They cost 0 bytes at run time.
+- **One functional specification:** `isqrt_u64(n)` returns `r` with `r² ≤ n < (r+1)²`.
+- The simulation core contains **no floating-point code**, so results do not depend on FPU modes or compiler float flags.
 
-### Formal Verification Guarantees (Checked to x86-64 Bytes)
-- **Zero `NaN`, zero integer overflow, zero division-by-zero:** Every kernel in `core/` is `#[total]` using pure Q16.16 `i64` fixed-point math and a 64-segment integer quarter-wave trig LUT.
-- **Zero runtime array bounds checks:** All O(N) uniform spatial grid and solver slice accesses are proved in-bounds at compile time.
-- **Zero escape hatches:** `bazel build //core:plumb_core` and `bazel build //cli:plumb` pass with `fallback = False`, `o3 = True`, `whole_program = True`, **0 axioms**, **0 `unproved`**, and **0 `unsafe`**.
-- **100% bit-exact rollback replay:** Built-in `World::snapshot()`, `World::restore()`, and FNV-1a `World::checksum()` verified bit-identical across mid-run rollbacks.
+**Not proved:**
 
-## Head-to-Head Benchmark vs. Box2D v3
+- **Physical correctness.** `World::step` has no functional specification. Nothing proves that contacts are found, that bodies do not interpenetrate, or that momentum or energy behave. The solver is tested, not verified.
+- **Determinism and rollback equality.** `plumb verify-replay` *tests* that snapshot → restore → re-step reproduces the same checksum on one scene. That is a run-time test, not a theorem.
+- **Tunneling.** There is no continuous collision detection. A small, fast body can pass through another body in one step. Only the arena boundary is safe: positions are clamped to it.
+- **Cross-platform behaviour.** Rattle targets x86-64 Linux only, so `plumb` has exactly one platform. Integer-only math should port cleanly, but that is untested.
+- **The CLI.** `cli/` uses Rattle's Rust dialect, which is proved memory-safe but may panic (for example on bad arguments).
 
-Measured on the same 12-core x86-64 Linux host (`300` steps, `dt = 1/64 s`, `4` solver iterations/substeps, rotating OBB boxes + circles with Coulomb friction, sleep disabled):
+**How the proofs are obtained — read this before trusting the engine with more than it claims:**
 
-<p align="center">
-  <img src="docs/plumb_vs_box2d.png" width="540" alt="plumb vs Box2D v3 benchmark comparison" />
-</p>
+- Most of the safety comes from **clamping**. Inputs and intermediate values are clamped into proved ranges (`clamp_i64`, `fp_mul_clamped`). A clamp never overflows, but in an extreme scene it silently changes the physics instead.
+- There are **hand-written run-time guards** such as `if id < n { ... }` and early `return`s when a buffer is shorter than expected. They make the index proofs trivial; if one ever fired, that contact or step would be skipped silently. So "no compiler-inserted bounds checks" is true, "zero run-time checks" is not.
 
-| Scene (300 steps, `dt = 1/64s`) | Box2D v3 (`gcc -O3 -march=native`) | **plumb (Rattle `-O3`, 369 KB)** | Notes |
-|---|---:|---:|---|
-| **`pyramid_210`** (20-row OBB pyramid + ball, `N=211`) | `106.3 µs/step` (`1.99M/s`) | **`119.1 µs/step`** (`1.77M/s`) | 1.12× of Box2D v3 |
-| **`pyramid_820`** (40-row OBB pyramid + ball, `N=821`) | `325.7 µs/step` (`2.52M/s`) | **`557.1 µs/step`** (`1.47M/s`) | 40-row rotating OBB stack |
-| **`mixed_5000`** (5,000 rotating OBBs + circles) | `3,699.9 µs/step` (`1.35M/s`) | **`3,345.9 µs/step`** (`1.49M/s`) | **`plumb` 1.11× faster** |
-| **`mixed_10000`** (10,000 rotating OBBs + circles) | `8,531.3 µs/step` (`1.17M/s`) | **`11,491.0 µs/step`** (`0.87M/s`) | Pure integer fixed-point |
-| **Static binary size** | `690 KB` (`box2d_bench`) | **`369 KB`** (`cli/plumb`) | **1.87× smaller** |
-| **NaN / Integer Overflow** | Unverified float | **Proved 0 (x86-64 bytes)** | AnTT machine-checked |
-| **Rollback Determinism** | Float-dependent | **100% Bit-Exact** | `verify-replay` PASS |
+## Benchmark vs. Box2D v3
 
-> **Honest scope disclosure:** These benchmarks compare 2D rotating OBB + circle rigid-body stacking and cascades with Coulomb friction and 4-iteration impulse solving. [Box2D v3](https://github.com/erincatto/box2d) is a full-featured production engine that also supports joints, continuous collision detection (CCD), >4-vertex convex polygons, and sleep islands, which `plumb` v0.1 does not yet implement.
+Numbers are being re-measured for this revision; see [`LAUNCH_NOTES.md`](LAUNCH_NOTES.md) for the current, sourced figures. Read them with these differences in mind — the two engines do **not** do the same work per step:
 
-## Quick Start
+| Per `step(dt = 1/64)` | Box2D v3 (`bench/box2d_bench.c`) | plumb |
+|---|---|---|
+| Solver | soft-step: 4 substeps, each with integrate + solve + relax | 4 velocity iterations, 1 position pass |
+| Warm starting | yes | no (planned) |
+| Continuous collision (CCD) | on by default | none |
+| Broadphase | dynamic AABB tree | uniform grid over a fixed 1000×1000 arena |
+| Shapes | polygons (≤ 8 vertices, rounded), capsules, circles, segments, joints | boxes and circles only |
+| Arithmetic | `float`, SIMD contact solver | `i64` fixed-point, scalar |
+| Sleeping | disabled for the benchmark | none |
 
-Requires x86-64 Linux with AVX2, Bazelisk (`bazel`), and a bootstrapped [Anthropic Rattle](https://github.com/anthropics/rattle) checkout at `../rattle/rattle` (configurable in `MODULE.bazel`).
+Box2D is a complete production engine; `plumb` is not. A benchmark where `plumb` is close to or ahead of Box2D mostly shows that it does less.
+
+On determinism: **Box2D v3.1+ is itself deterministic across platforms** (a tested, first-class feature) and has its own snapshot system for rollback. `plumb`'s difference is not "deterministic vs. not"; it is that `plumb` uses integers only, and that its absence of crashes is machine-checked.
+
+## Quick start
+
+Requires x86-64 Linux (x86-64-v3 / AVX2), Bazelisk (`bazel`), and a bootstrapped [Rattle](https://github.com/anthropics/rattle) checkout at `../rattle/rattle` (see `MODULE.bazel`).
 
 ```bash
-# 1. Verify all AnTT contracts & proofs (0 axioms, 0 unsafe)
+# 1. Check every contract and proof in the core
 bazel build //core:plumb_core
 
-# 2. Build the 369 KB O3 whole-program verified binary
+# 2. Build the verified whole-program -O3 executable
 bazel build //cli:plumb
 
-# 3. Verify bit-exact rollback netcode (snapshot @ tick 150 -> restore -> re-step)
+# 3. Test rollback: snapshot at tick 150, run on, restore, re-run, compare checksums
 ./bazel-bin/cli/plumb verify-replay 2000 300
 
-# 4. Run head-to-head benchmark vs Box2D v3
+# 4. Benchmark next to Box2D v3 (needs ./bench/box2d_bench, see bench/README.md)
 ./bench/run_bench.sh
 
-# 5. Render the 60fps 1080x1080 showcase video
+# 5. Render the showcase video (needs ffmpeg)
 ./scripts/render_demo.sh showcase 720 1080 1080 out/plumb_showcase.mp4
 ```
 
-### Headless AI-Agent / RL Pipe (`plumb pipe`)
+### Headless pipe (`plumb pipe`)
 
-Drive `plumb` from Python, RL trainers, or coding agents over `stdin`/`stdout` JSONL with zero bindings:
+Plain-text commands on `stdin`, one JSON object per line on `stdout`. A number with a decimal point is in world units (`10.0` = 10 units); **a bare integer is a raw Q16.16 value** (`65536` = 1 unit).
 
 ```bash
-printf 'init 0 98 4\nbox 500 500 0 0 0 10 10 1 0.5 0.2\nstep 60\nsnapshot\nstep 60\nrestore\nstep 60\nquit\n' \
+printf 'init 0 98.0 4\nbox 500.0 500.0 0 0 0 10.0 10.0 1.0 0.5 0.2\nstep 60\nsnapshot\nstep 60\nrestore\nstep 60\nquit\n' \
   | ./bazel-bin/cli/plumb pipe
 ```
 
-Agent instructions are bundled in [`AGENTS.md`](AGENTS.md) and [`skills/plumb/SKILL.md`](skills/plumb/SKILL.md).
+Agent instructions are in [`AGENTS.md`](AGENTS.md) and [`skills/plumb/SKILL.md`](skills/plumb/SKILL.md).
 
-## Roadmap (Contributions Welcome!)
+## Limits of v0.1
 
-- **Raycast & AABB Queries** — verified DDA raycast over the O(N) spatial grid
-- **Sensor / Trigger Shapes & Collision Events** — deterministic sorted contact events for gameplay & hitboxes
-- **Joints (Distance, Spring, Revolute)** — fixed-point constraints inside the Sequential Impulse solver
-- **Convex Polygons (`Poly8`)** — general convex hulls up to 8 vertices
-- **C ABI (`plumb.h`)** — drop-in FFI for Linux game servers, Godot, and RL frameworks
+- Boxes and circles only; no joints, no convex polygons, no sensors, no ray casts.
+- No CCD (see tunneling above) and no sleeping.
+- A fixed 1000×1000 arena; half-extents between 0.25 and 50 units; speed capped at 500 units/s.
+- Fixed `dt = 1/64 s`.
+- x86-64 Linux only.
 
-See [`CONTRIBUTING.md`](CONTRIBUTING.md) to get started.
+## Roadmap (contributions welcome)
+
+- Ray casts and AABB queries over the grid
+- Sensor shapes and sorted contact events
+- Distance, spring and revolute joints
+- Convex polygons up to 8 vertices
+- A C ABI (`plumb.h`)
+- Functional specifications for more of the engine (see "Not proved")
+
+See [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 ## License
 

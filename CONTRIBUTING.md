@@ -4,9 +4,9 @@ Contributions are very welcome — especially new verified physics primitives, s
 
 ## Principles
 
-1. **No floats in `core/`**: All simulation state and math in `core/src/lib.rt` must stay pure Q16.16 fixed-point integer arithmetic so replay remains 100% bit-exact across x86-64 hosts.
+1. **No floats in `core/`**: All simulation state and math in `core/src/lib.rt` must stay pure Q16.16 fixed-point integer arithmetic so replay stays bit-exact.
 2. **Real proofs, no shortcuts**: Every public kernel in `core/` should remain `#[total]` with `proved = True` and zero axioms. Do not weaken existing `Body` ghost invariants or add `unproved` to pass a build.
-3. **Honest benchmarks**: When optimizing, run `./bench/run_bench.sh` against Box2D v3 on the same hardware and verify `plumb verify-replay 2000 300` still passes.
+3. **Honest benchmarks and claims**: When optimizing, run `./bench/run_bench.sh` against Box2D v3 on the same hardware and check that `plumb verify-replay 2000 300` still passes. Keep the README section "What is proved, and what is not" true: a value-range proof is not a correctness proof.
 
 ## Quick Dev Loop
 

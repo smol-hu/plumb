@@ -1,4 +1,6 @@
-// Honest apples-to-apples Box2D v3 benchmark:
+// Box2D v3 side of the benchmark. Same scenes as `plumb bench`, but not the same work per step:
+// Box2D runs 4 soft-step substeps with warm starting, relaxation and continuous collision.
+// Set PLUMB_BENCH_NO_CCD=1 to turn continuous collision off for a closer comparison.
 // 1. Rotating Box Pyramid Stacking (210 & 820 OBBs with Coulomb friction)
 // 2. Mixed Rotating OBB + Circle Cascade (5,000 & 10,000 dynamic rigid bodies)
 #include "box2d/box2d.h"
@@ -22,6 +24,9 @@ static b2WorldId make_walled_world(float gravity_y) {
     b2WorldDef wdef = b2DefaultWorldDef();
     wdef.gravity = (b2Vec2){ 0.0f, gravity_y };
     wdef.enableSleep = false;
+    if (getenv("PLUMB_BENCH_NO_CCD") != NULL) {
+        wdef.enableContinuous = false;
+    }
     b2WorldId world = b2CreateWorld(&wdef);
 
     b2BodyDef groundDef = b2DefaultBodyDef();
@@ -141,6 +146,8 @@ static void run_mixed_cascade(const char *label, int n, int steps) {
 }
 
 int main(void) {
+    printf("box2d_v3 config: substeps=4, warm starting on, continuous=%s, sleep off, 1 thread\n",
+           getenv("PLUMB_BENCH_NO_CCD") != NULL ? "off" : "on");
     run_pyramid("pyramid_210", 20, 300);
     run_pyramid("pyramid_820", 40, 300);
     run_mixed_cascade("mixed_5000", 5000, 300);
