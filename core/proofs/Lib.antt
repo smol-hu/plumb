@@ -1,9 +1,173 @@
 -- Copyright 2026 plumb contributors
 -- SPDX-License-Identifier: Apache-2.0
 
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
 from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_set_other
+from Rattle.plumb_core.crate.needs use
+    solve_contact_velocity-returns-clause-conserved_x-goal,
+    solve_contact_velocity-returns-clause-conserved_y-goal,
+    solve_contact_velocity-returns-clause-masses-goal,
+    solve_contact_velocity-returns-then-is_wall-clause-masses-goal,
+    solve_velocity_backward-loop-ci-preserved-goal, solve_velocity_forward-loop-ci-preserved-goal,
+    step_warm_start-loop-k-preserved-goal, warm_start_contact-returns-clause-conserved_x-goal,
+    warm_start_contact-returns-clause-conserved_y-goal, warm_start_contact-returns-clause-masses-goal,
+    warm_start_contact-returns-then-is_wall-clause-masses-goal
+from Rattle.plumb_core.crate.proofs.Momentum use
+    kept-step, kept-touch, masses-at, masses-set, pair-masses, pair-total_px, pair-total_py
+from RattleGenerated.Prelude use Some, inl, inr, pos, refl, ℤ, ◌+ℤ◌, ◌<ℤ◌, ◌≡◌, ◌≢◌
+from native.List use get_elem?, length-set, set
 from std.List use append-nil, append_assoc
+from std.Path use ap, sym, ◌∙◌
+
+pub mod Momentum
 
 -- `auto` proves the range and bounds goals. The two list laws are what the exact-copy loops
 -- (`copy_bodies`, `copy_contacts`) need for the snapshot/restore theorem.
 pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+-- `solve_contact_velocity`, wall contact: one body is replaced by one of the same inverse mass.
+pub solve_contact_velocity-returns-then-is_wall-clause-masses {𝓁} : solve_contact_velocity-returns-then-is_wall-clause-masses-goal {𝓁}
+solve_contact_velocity-returns-then-is_wall-clause-masses known =
+  rw known.end-vels (masses-set _ _ _ _ known.element-vels.is known.solve_wall-na.ensures.mass)
+
+-- `solve_contact_velocity`, body-body contact: two different bodies are replaced by two of the same inverse masses.
+pub solve_contact_velocity-returns-clause-masses {𝓁} : solve_contact_velocity-returns-clause-masses-goal {𝓁}
+solve_contact_velocity-returns-clause-masses known =
+  let differs : known.args.c.old.b ≢ known.args.c.old.a =
+        elim known.not-then-not-is_wall.branch
+          [ inl way ↦ absurd (grind only (way.if-not-is_wall.is, known.if-is_wall.is))
+          | inr way ↦ way.if-b-a.is ] in
+  rw known.end-vels
+    (pair-masses known.args.vels.old known.args.c.old.a known.args.c.old.b
+      known.element-vels.value known.element-vels-2.value known.solve_pair-na.result.0 known.solve_pair-na.result.1
+      known.element-vels.is known.element-vels-2.is differs
+      known.solve_pair-na.ensures.mass_a known.solve_pair-na.ensures.mass_b)
+
+-- `solve_contact_velocity`, the theorem: a contact between two dynamic bodies leaves the total linear momentum
+-- unchanged. The pair function gives that the two momenta add up to the same as before; the
+-- rest is that writing the two bodies back changes the total by exactly their differences.
+pub solve_contact_velocity-returns-clause-conserved_x {𝓁} : solve_contact_velocity-returns-clause-conserved_x-goal {𝓁}
+solve_contact_velocity-returns-clause-conserved_x known _ dyn_a dyn_b =
+  let differs : known.args.c.old.b ≢ known.args.c.old.a =
+        elim known.not-then-not-is_wall.branch
+          [ inl way ↦ absurd (grind only (way.if-not-is_wall.is, known.if-is_wall.is))
+          | inr way ↦ way.if-b-a.is ] in
+  let heavy_a : pos 0 <ℤ known.element-vels.value.inv_m =
+        dyn_a _ (masses-at known.args.vels.old known.args.c.old.a known.element-vels.value known.element-vels.is) in
+  let heavy_b : pos 0 <ℤ known.element-vels-2.value.inv_m =
+        dyn_b _ (masses-at known.args.vels.old known.args.c.old.b known.element-vels-2.value known.element-vels-2.is) in
+  rw known.end-vels
+    (pair-total_px known.args.vels.old known.args.c.old.a known.args.c.old.b
+      known.element-vels.value known.element-vels-2.value known.solve_pair-na.result.0 known.solve_pair-na.result.1
+      known.element-vels.is known.element-vels-2.is differs
+      (known.solve_pair-na.ensures.conserved_x heavy_a heavy_b))
+
+pub solve_contact_velocity-returns-clause-conserved_y {𝓁} : solve_contact_velocity-returns-clause-conserved_y-goal {𝓁}
+solve_contact_velocity-returns-clause-conserved_y known _ dyn_a dyn_b =
+  let differs : known.args.c.old.b ≢ known.args.c.old.a =
+        elim known.not-then-not-is_wall.branch
+          [ inl way ↦ absurd (grind only (way.if-not-is_wall.is, known.if-is_wall.is))
+          | inr way ↦ way.if-b-a.is ] in
+  let heavy_a : pos 0 <ℤ known.element-vels.value.inv_m =
+        dyn_a _ (masses-at known.args.vels.old known.args.c.old.a known.element-vels.value known.element-vels.is) in
+  let heavy_b : pos 0 <ℤ known.element-vels-2.value.inv_m =
+        dyn_b _ (masses-at known.args.vels.old known.args.c.old.b known.element-vels-2.value known.element-vels-2.is) in
+  rw known.end-vels
+    (pair-total_py known.args.vels.old known.args.c.old.a known.args.c.old.b
+      known.element-vels.value known.element-vels-2.value known.solve_pair-na.result.0 known.solve_pair-na.result.1
+      known.element-vels.is known.element-vels-2.is differs
+      (known.solve_pair-na.ensures.conserved_y heavy_a heavy_b))
+
+-- `warm_start_contact`, wall contact: one body is replaced by one of the same inverse mass.
+pub warm_start_contact-returns-then-is_wall-clause-masses {𝓁} : warm_start_contact-returns-then-is_wall-clause-masses-goal {𝓁}
+warm_start_contact-returns-then-is_wall-clause-masses known =
+  rw known.end-vels (masses-set _ _ _ _ known.element-vels.is known.warm_wall-na.ensures.mass)
+
+-- `warm_start_contact`, body-body contact: two different bodies are replaced by two of the same inverse masses.
+pub warm_start_contact-returns-clause-masses {𝓁} : warm_start_contact-returns-clause-masses-goal {𝓁}
+warm_start_contact-returns-clause-masses known =
+  let differs : known.args.c.now.b ≢ known.args.c.now.a =
+        elim known.not-then-not-is_wall.branch
+          [ inl way ↦ absurd (grind only (way.if-not-is_wall.is, known.if-is_wall.is))
+          | inr way ↦ way.if-b-a.is ] in
+  rw known.end-vels
+    (pair-masses known.args.vels.old known.args.c.now.a known.args.c.now.b
+      known.element-vels.value known.element-vels-2.value known.warm_pair-na.result.0 known.warm_pair-na.result.1
+      known.element-vels.is known.element-vels-2.is differs
+      known.warm_pair-na.ensures.mass_a known.warm_pair-na.ensures.mass_b)
+
+-- `warm_start_contact`, the theorem: a contact between two dynamic bodies leaves the total linear momentum
+-- unchanged. The pair function gives that the two momenta add up to the same as before; the
+-- rest is that writing the two bodies back changes the total by exactly their differences.
+pub warm_start_contact-returns-clause-conserved_x {𝓁} : warm_start_contact-returns-clause-conserved_x-goal {𝓁}
+warm_start_contact-returns-clause-conserved_x known _ dyn_a dyn_b =
+  let differs : known.args.c.now.b ≢ known.args.c.now.a =
+        elim known.not-then-not-is_wall.branch
+          [ inl way ↦ absurd (grind only (way.if-not-is_wall.is, known.if-is_wall.is))
+          | inr way ↦ way.if-b-a.is ] in
+  let heavy_a : pos 0 <ℤ known.element-vels.value.inv_m =
+        dyn_a _ (masses-at known.args.vels.old known.args.c.now.a known.element-vels.value known.element-vels.is) in
+  let heavy_b : pos 0 <ℤ known.element-vels-2.value.inv_m =
+        dyn_b _ (masses-at known.args.vels.old known.args.c.now.b known.element-vels-2.value known.element-vels-2.is) in
+  rw known.end-vels
+    (pair-total_px known.args.vels.old known.args.c.now.a known.args.c.now.b
+      known.element-vels.value known.element-vels-2.value known.warm_pair-na.result.0 known.warm_pair-na.result.1
+      known.element-vels.is known.element-vels-2.is differs
+      (known.warm_pair-na.ensures.conserved_x heavy_a heavy_b))
+
+pub warm_start_contact-returns-clause-conserved_y {𝓁} : warm_start_contact-returns-clause-conserved_y-goal {𝓁}
+warm_start_contact-returns-clause-conserved_y known _ dyn_a dyn_b =
+  let differs : known.args.c.now.b ≢ known.args.c.now.a =
+        elim known.not-then-not-is_wall.branch
+          [ inl way ↦ absurd (grind only (way.if-not-is_wall.is, known.if-is_wall.is))
+          | inr way ↦ way.if-b-a.is ] in
+  let heavy_a : pos 0 <ℤ known.element-vels.value.inv_m =
+        dyn_a _ (masses-at known.args.vels.old known.args.c.now.a known.element-vels.value known.element-vels.is) in
+  let heavy_b : pos 0 <ℤ known.element-vels-2.value.inv_m =
+        dyn_b _ (masses-at known.args.vels.old known.args.c.now.b known.element-vels-2.value known.element-vels-2.is) in
+  rw known.end-vels
+    (pair-total_py known.args.vels.old known.args.c.now.a known.args.c.now.b
+      known.element-vels.value known.element-vels-2.value known.warm_pair-na.result.0 known.warm_pair-na.result.1
+      known.element-vels.is known.element-vels-2.is differs
+      (known.warm_pair-na.ensures.conserved_y heavy_a heavy_b))
+
+-- The loops: each contact solved keeps `Kept` (lemmas `kept-touch`, `kept-step`).
+pub step_warm_start-loop-k-preserved {𝓁} : step_warm_start-loop-k-preserved-goal {𝓁}
+step_warm_start-loop-k-preserved known =
+  kept-touch known.args.contacts.now known.args.vel_buf.old known.args.contacts.now
+    known.loop-k.vel_buf known.borrow-warm_start_contact.new known.loop-k.k known.element-contacts.value
+    known.loop-k.invariant known.element-contacts.is
+    known.warm_start_contact.ensures.masses
+    known.warm_start_contact.ensures.conserved_x
+    known.warm_start_contact.ensures.conserved_y
+
+pub solve_velocity_forward-loop-ci-preserved {𝓁} : solve_velocity_forward-loop-ci-preserved-goal {𝓁}
+solve_velocity_forward-loop-ci-preserved known =
+  ( length-set known.loop-ci.contacts known.loop-ci.ci known.borrow-solve_contact_velocity.new
+      ∙ known.loop-ci.invariant.0
+  , kept-step known.args.contacts.old known.args.vel_buf.old known.loop-ci.contacts
+      known.loop-ci.vel_buf known.borrow-solve_contact_velocity-2.new known.loop-ci.ci
+      known.element-contacts.value known.borrow-solve_contact_velocity.new
+      known.loop-ci.invariant.1 known.element-contacts.is
+      known.solve_contact_velocity.ensures.ends
+      known.solve_contact_velocity.ensures.masses
+      known.solve_contact_velocity.ensures.conserved_x
+      known.solve_contact_velocity.ensures.conserved_y )
+
+pub solve_velocity_backward-loop-ci-preserved {𝓁} : solve_velocity_backward-loop-ci-preserved-goal {𝓁}
+solve_velocity_backward-loop-ci-preserved known =
+  ( length-set known.loop-ci.contacts known.ci.result known.borrow-solve_contact_velocity.new
+      ∙ known.loop-ci.invariant.0
+  , omega only (known.loop-ci.invariant.1, known.ci.is,
+      length-set known.loop-ci.contacts known.ci.result known.borrow-solve_contact_velocity.new)
+  , kept-step known.args.contacts.old known.args.vel_buf.old known.loop-ci.contacts
+      known.loop-ci.vel_buf known.borrow-solve_contact_velocity-2.new known.ci.result
+      known.element-contacts.value known.borrow-solve_contact_velocity.new
+      known.loop-ci.invariant.2 known.element-contacts.is
+      known.solve_contact_velocity.ensures.ends
+      known.solve_contact_velocity.ensures.masses
+      known.solve_contact_velocity.ensures.conserved_x
+      known.solve_contact_velocity.ensures.conserved_y )

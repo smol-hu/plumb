@@ -7,7 +7,9 @@
 from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from RattleGenerated.Prelude use
     Bool, List, None, Option, Some, [], cond, false, length, pos, refl, true, ℤ, ⊤,
-    ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌, ◌<ℤ◌, ◌≡◌, ◌≢◌, ◌≤ℤ◌
+    ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌, ◌<ℤ◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤ℤ◌
+from Rattle.plumb_core.types use Contact, VelState
+from native.List use get_elem?
 
 -- Arena, fixed-point (Q16.16: 1.0 = 65536), and angular (BAM: 2*pi = 65536) constants.
 abbrev pub SCALE : ℤ
@@ -70,3 +72,47 @@ ValidCell cx cy = (cx < GRID_DIM) × (cy < GRID_DIM)
 -- Soundness predicate: grid coordinates differing by at most 1 in both X and Y.
 abbrev pub WithinOneCell : ℕ → ℕ → Type 0
 WithinOneCell a b = (a ≤ suc b) × (b ≤ suc a)
+
+-- Linear momentum of the solver state. `VelState` is one body as the contact solver sees it:
+-- `px`, `py` are its linear momentum (Q16.16 mass times Q16.16 velocity, an integer) and
+-- `inv_m` its inverse mass (0 for a static body).
+
+-- Total linear momentum along x of all bodies, static ones included (theirs never changes).
+abbrev pub total_px : List VelState → ℤ
+total_px [] = pos 0
+total_px (v ∷ rest) = v.px +ℤ total_px rest
+
+-- Total linear momentum along y.
+abbrev pub total_py : List VelState → ℤ
+total_py [] = pos 0
+total_py (v ∷ rest) = v.py +ℤ total_py rest
+
+-- The inverse masses of all bodies, in order.
+abbrev pub masses : List VelState → List ℤ
+masses [] = []
+masses (v ∷ rest) = v.inv_m ∷ masses rest
+
+-- Body `i` is dynamic (has a positive inverse mass). Holds trivially if there is no body `i`.
+abbrev pub DynamicAt : List ℤ → ℕ → Type 0
+DynamicAt ms i = (m : ℤ) → get_elem? ms i ≡ Some m → pos 0 <ℤ m
+
+-- Which bodies each contact joins, in order: (is a wall contact, body a, body b).
+abbrev pub ends : List Contact → List (Bool × ℕ × ℕ)
+ends [] = []
+ends (c ∷ rest) = (c.is_wall, c.a, c.b) ∷ ends rest
+
+-- A contact list through which no momentum enters or leaves: no contact is a wall contact,
+-- and every contact joins two dynamic bodies. `es` is `ends` of the contacts and `ms` is
+-- `masses` of the bodies.
+abbrev pub Isolated : List (Bool × ℕ × ℕ) → List ℤ → Type 0
+Isolated es ms =
+  (k : ℕ) (e : Bool × ℕ × ℕ) → get_elem? es k ≡ Some e
+  → (e.0 ≡ false) × DynamicAt ms e.1 × DynamicAt ms e.2
+
+-- What the contact solver keeps from a state (cs0, vs0) to a later state (cs, vs):
+-- the inverse masses, which bodies each contact joins, and, if the contacts are isolated,
+-- the total linear momentum on both axes, exactly.
+abbrev pub Kept : List Contact → List VelState → List Contact → List VelState → Type 0
+Kept cs0 vs0 cs vs =
+  (masses vs ≡ masses vs0) × (ends cs ≡ ends cs0)
+  × (Isolated (ends cs0) (masses vs0) → (total_px vs ≡ total_px vs0) × (total_py vs ≡ total_py vs0))

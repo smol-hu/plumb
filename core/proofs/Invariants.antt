@@ -17,7 +17,7 @@ from Rattle.plumb_core.crate.given use
     step_integrate_phase-given, step_match_contacts-given, step_move_bodies-given,
     step_prefix_sum-given, step_scatter_grid-given, step_solve_velocity-given,
     step_warm_start-given
-from Rattle.plumb_core.specs use GRID_CELLS
+from Rattle.plumb_core.specs use GRID_CELLS, Kept
 
 abbrev pub isqrt_u64 {𝓁} : isqrt_u64-given {𝓁, _}
 isqrt_u64 = record {
@@ -65,7 +65,7 @@ contacts_checksum = record {
 
 abbrev pub step_warm_start {𝓁} : step_warm_start-given {𝓁, _}
 step_warm_start = record {
-  loop-k = λ now. ⊤;
+  loop-k = λ now. Kept now.contacts.now now.args.vel_buf.old now.contacts.now now.vel_buf.old;
   loop-k-measure = λ now. now.num - now.k;
 }
 
@@ -177,19 +177,23 @@ step_broadphase_large = record {
 
 abbrev pub solve_velocity_forward {𝓁} : solve_velocity_forward-given {𝓁, _}
 solve_velocity_forward = record {
-  loop-ci = λ now. length now.contacts.old ≡ now.num;
+  loop-ci = λ now.
+    (length now.contacts.old ≡ now.num)
+    × Kept now.args.contacts.old now.args.vel_buf.old now.contacts.old now.vel_buf.old;
   loop-ci-measure = λ now. now.num - now.ci;
 }
 
 abbrev pub solve_velocity_backward {𝓁} : solve_velocity_backward-given {𝓁, _}
 solve_velocity_backward = record {
-  loop-ci = λ now. (length now.contacts.old ≡ length now.args.contacts.old) × (now.ci ≤ length now.contacts.old);
+  loop-ci = λ now.
+    (length now.contacts.old ≡ length now.args.contacts.old) × (now.ci ≤ length now.contacts.old)
+    × Kept now.args.contacts.old now.args.vel_buf.old now.contacts.old now.vel_buf.old;
   loop-ci-measure = λ now. now.ci;
 }
 
 abbrev pub step_solve_velocity {𝓁} : step_solve_velocity-given {𝓁, _}
 step_solve_velocity = record {
-  loop-iter = λ now. ⊤;
+  loop-iter = λ now. Kept now.args.contacts.old now.args.vel_buf.old now.contacts.old now.vel_buf.old;
   loop-iter-measure = λ now. now.solver_iters - now.iter;
 }
 

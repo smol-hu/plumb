@@ -1,0 +1,141 @@
+-- Copyright 2026 plumb contributors
+-- SPDX-License-Identifier: Apache-2.0
+--
+-- How the totals of `specs/Lib.antt` change when one body of the solver state is replaced.
+
+from Prim.Native.Nat use suc, zero, ℕ
+from RattleGenerated.Prelude use Bool, List, Some, [], false, pos, refl, ℤ, ◌+ℤ◌, ◌∷◌, ◌≡◌, ◌≢◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_set_other
+from Rattle.plumb_core.specs use DynamicAt, Isolated, Kept, ends, masses, total_px, total_py
+from Rattle.plumb_core.types use Contact, VelState
+from RattleIntegers.Proofs.Integer use integers
+from native.List use get_elem?, set
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- Replacing body `i` changes the total by exactly the difference of the two momenta.
+pub total_px-set : (xs : List VelState) (i : ℕ) (old new : VelState)
+    → get_elem? xs i ≡ Some old → total_px (set xs i new) +ℤ old.px ≡ total_px xs +ℤ new.px
+total_px-set [] _ _ _ found = absurd (grind only found)
+total_px-set (x ∷ rest) zero old new found = grind (integers, found)
+total_px-set (x ∷ rest) (suc i) old new found = grind (integers, total_px-set rest i old new found)
+
+pub total_py-set : (xs : List VelState) (i : ℕ) (old new : VelState)
+    → get_elem? xs i ≡ Some old → total_py (set xs i new) +ℤ old.py ≡ total_py xs +ℤ new.py
+total_py-set [] _ _ _ found = absurd (grind only found)
+total_py-set (x ∷ rest) zero old new found = grind (integers, found)
+total_py-set (x ∷ rest) (suc i) old new found = grind (integers, total_py-set rest i old new found)
+
+-- Replacing a body by one of the same inverse mass leaves the list of inverse masses alone.
+pub masses-set : (xs : List VelState) (i : ℕ) (old new : VelState)
+    → get_elem? xs i ≡ Some old → new.inv_m ≡ old.inv_m → masses (set xs i new) ≡ masses xs
+masses-set [] _ _ _ found _ = absurd (grind only found)
+masses-set (x ∷ rest) zero old new found same = grind (found, same)
+masses-set (x ∷ rest) (suc i) old new found same = ap (λ r. x.inv_m ∷ r) (masses-set rest i old new found same)
+
+-- The inverse mass of body `i` is entry `i` of `masses`.
+pub masses-at : (xs : List VelState) (i : ℕ) (v : VelState)
+    → get_elem? xs i ≡ Some v → get_elem? (masses xs) i ≡ Some v.inv_m
+masses-at [] _ _ found = absurd (grind only found)
+masses-at (x ∷ rest) zero v found = grind only found
+masses-at (x ∷ rest) (suc i) v found = masses-at rest i v found
+
+-- Two different bodies `a` and `b` are replaced, and the two new momenta add up to the same
+-- as the two old ones: then the total over all bodies is unchanged.
+pub pair-total_px : (vs : List VelState) (a b : ℕ) (va vb na nb : VelState)
+    → get_elem? vs a ≡ Some va → get_elem? vs b ≡ Some vb → b ≢ a
+    → na.px +ℤ nb.px ≡ va.px +ℤ vb.px
+    → total_px (set (set vs a na) b nb) ≡ total_px vs
+pair-total_px vs a b va vb na nb at_a at_b differs pair =
+  let first = total_px-set vs a va na at_a in
+  let second = total_px-set (set vs a na) b vb nb (at_set_other vs a b na differs ∙ at_b) in
+  omega only (integers, pair, first, second)
+
+pub pair-total_py : (vs : List VelState) (a b : ℕ) (va vb na nb : VelState)
+    → get_elem? vs a ≡ Some va → get_elem? vs b ≡ Some vb → b ≢ a
+    → na.py +ℤ nb.py ≡ va.py +ℤ vb.py
+    → total_py (set (set vs a na) b nb) ≡ total_py vs
+pair-total_py vs a b va vb na nb at_a at_b differs pair =
+  let first = total_py-set vs a va na at_a in
+  let second = total_py-set (set vs a na) b vb nb (at_set_other vs a b na differs ∙ at_b) in
+  omega only (integers, pair, first, second)
+
+-- Two different bodies are replaced by bodies of the same inverse masses.
+pub pair-masses : (vs : List VelState) (a b : ℕ) (va vb na nb : VelState)
+    → get_elem? vs a ≡ Some va → get_elem? vs b ≡ Some vb → b ≢ a
+    → na.inv_m ≡ va.inv_m → nb.inv_m ≡ vb.inv_m
+    → masses (set (set vs a na) b nb) ≡ masses vs
+pair-masses vs a b va vb na nb at_a at_b differs same_a same_b =
+  masses-set (set vs a na) b vb nb (at_set_other vs a b na differs ∙ at_b) same_b
+    ∙ masses-set vs a va na at_a same_a
+
+-- Replacing a contact by one that joins the same bodies leaves `ends` alone.
+pub ends-set : (cs : List Contact) (i : ℕ) (old new : Contact)
+    → get_elem? cs i ≡ Some old
+    → (new.a ≡ old.a) × (new.b ≡ old.b) × (new.is_wall ≡ old.is_wall)
+    → ends (set cs i new) ≡ ends cs
+ends-set [] _ _ _ found _ = absurd (grind only found)
+ends-set (c ∷ rest) zero old new found same = grind (found, same.0, same.1, same.2)
+ends-set (c ∷ rest) (suc i) old new found same =
+  ap (λ r. (c.is_wall, c.a, c.b) ∷ r) (ends-set rest i old new found same)
+
+-- What contact `i` joins is entry `i` of `ends`.
+pub ends-at : (cs : List Contact) (i : ℕ) (c : Contact)
+    → get_elem? cs i ≡ Some c → get_elem? (ends cs) i ≡ Some (c.is_wall, c.a, c.b)
+ends-at [] _ _ found = absurd (grind only found)
+ends-at (x ∷ rest) zero c found = grind only found
+ends-at (x ∷ rest) (suc i) c found = ends-at rest i c found
+
+-- Nothing has happened yet.
+pub kept-refl : (cs : List Contact) (vs : List VelState) → Kept cs vs cs vs
+kept-refl cs vs = (refl, refl, λ _. (refl, refl))
+
+-- One contact `c` of the current list was solved, turning the bodies `vs` into `ws`.
+-- `px` and `py` are what `solve_contact_velocity` and `warm_start_contact` are proved to do.
+pub kept-touch : (cs0 : List Contact) (vs0 : List VelState) (cs : List Contact) (vs ws : List VelState)
+    (i : ℕ) (c : Contact)
+    → Kept cs0 vs0 cs vs
+    → get_elem? cs i ≡ Some c
+    → masses ws ≡ masses vs
+    → (c.is_wall ≡ false → DynamicAt (masses vs) c.a → DynamicAt (masses vs) c.b → total_px ws ≡ total_px vs)
+    → (c.is_wall ≡ false → DynamicAt (masses vs) c.a → DynamicAt (masses vs) c.b → total_py ws ≡ total_py vs)
+    → Kept cs0 vs0 cs ws
+kept-touch cs0 vs0 cs vs ws i c before found same px py =
+  ( same ∙ before.0
+  , before.1
+  , λ isolated.
+      let joined : get_elem? (ends cs0) i ≡ Some (c.is_wall, c.a, c.b) =
+            subst (λ es. get_elem? es i ≡ Some (c.is_wall, c.a, c.b)) before.1 (ends-at cs i c found) in
+      let here = isolated i (c.is_wall, c.a, c.b) joined in
+      let dyn_a : DynamicAt (masses vs) c.a = subst (λ ms. DynamicAt ms c.a) (sym before.0) here.1 in
+      let dyn_b : DynamicAt (masses vs) c.b = subst (λ ms. DynamicAt ms c.b) (sym before.0) here.2 in
+      let so_far = before.2 isolated in
+      (px here.0 dyn_a dyn_b ∙ so_far.0, py here.0 dyn_a dyn_b ∙ so_far.1) )
+
+-- The same, when the contact itself was also updated (its impulses change, its ends do not).
+pub kept-step : (cs0 : List Contact) (vs0 : List VelState) (cs : List Contact) (vs ws : List VelState)
+    (i : ℕ) (c d : Contact)
+    → Kept cs0 vs0 cs vs
+    → get_elem? cs i ≡ Some c
+    → (d.a ≡ c.a) × (d.b ≡ c.b) × (d.is_wall ≡ c.is_wall)
+    → masses ws ≡ masses vs
+    → (c.is_wall ≡ false → DynamicAt (masses vs) c.a → DynamicAt (masses vs) c.b → total_px ws ≡ total_px vs)
+    → (c.is_wall ≡ false → DynamicAt (masses vs) c.a → DynamicAt (masses vs) c.b → total_py ws ≡ total_py vs)
+    → Kept cs0 vs0 (set cs i d) ws
+kept-step cs0 vs0 cs vs ws i c d before found joins same px py =
+  let touched = kept-touch cs0 vs0 cs vs ws i c before found same px py in
+  (touched.0, ends-set cs i c d found joins ∙ touched.1, touched.2)
+
+-- Two stretches of solving, one after the other.
+pub kept-trans : (cs0 : List Contact) (vs0 : List VelState) (cs1 : List Contact) (vs1 : List VelState)
+    (cs2 : List Contact) (vs2 : List VelState)
+    → Kept cs0 vs0 cs1 vs1 → Kept cs1 vs1 cs2 vs2 → Kept cs0 vs0 cs2 vs2
+kept-trans cs0 vs0 cs1 vs1 cs2 vs2 first second =
+  ( second.0 ∙ first.0
+  , second.1 ∙ first.1
+  , λ isolated.
+      let still : Isolated (ends cs1) (masses vs1) =
+            subst (λ ms. Isolated (ends cs1) ms) (sym first.0)
+              (subst (λ es. Isolated es (masses vs0)) (sym first.1) isolated) in
+      let a = first.2 isolated in
+      let b = second.2 still in
+      (b.0 ∙ a.0, b.1 ∙ a.1) )
