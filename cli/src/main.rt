@@ -1407,12 +1407,11 @@ fn draw_hud(
     // TICK:0123   HASH:a4f2c819e0b14402   STEP:118US
     let bot_h: usize = if scale == 2 { 38 } else { 20 }.min(height);
     let bot_y0: usize = height - bot_h;
+    let _ = avg_step_us;
     let tick_str = format!("TICK:{:04}   ", tick);
-    let hash_str = format!("HASH:{:016x}   ", hash);
-    let step_string = format!("STEP:{}US", avg_step_us);
-    let ovf_str = step_string.as_str();
+    let hash_str = format!("HASH:{:016x}", hash);
 
-    let total_chars = tick_str.len() + hash_str.len() + ovf_str.len();
+    let total_chars = tick_str.len() + hash_str.len();
     let bot_pad_x = 12 * scale;
     let box_w = (total_chars * 6 * scale + bot_pad_x * 2).min(width);
     let box_x0 = width - box_w;
@@ -1441,8 +1440,7 @@ fn draw_hud(
     let bot_text_y = bot_y0 + if bot_h > text_h { (bot_h - text_h) / 2 } else { 2 };
     let mut tx = box_x0 + bot_pad_x;
     tx = draw_text(fb, width, height, tx, bot_text_y, scale, tick_str.as_str(), 220, 232, 248);
-    tx = draw_text(fb, width, height, tx, bot_text_y, scale, hash_str.as_str(), 56, 218, 255);
-    let _ = draw_text(fb, width, height, tx, bot_text_y, scale, ovf_str, 45, 255, 165);
+    let _ = draw_text(fb, width, height, tx, bot_text_y, scale, hash_str.as_str(), 56, 218, 255);
 }
 
 fn render_frame(
@@ -1490,6 +1488,24 @@ fn render_frame(
             draw_static_obb_core(fb, width, height, view_x0, view_y0, view_w, view_h, b);
         }
         i += 1;
+    }
+
+    // Draw a subtle arena floor line when y = ARENA_H sits above the bottom edge of the frame.
+    if ARENA_H > view_y0 && ARENA_H < view_y0 + view_h {
+        let floor_y = (((ARENA_H - view_y0) as i128 * height as i128) / (view_h as i128)) as usize;
+        let mut fy = floor_y;
+        while fy < floor_y + 2 && fy < height {
+            let row_off = fy * width;
+            let mut fx: usize = 0;
+            while fx < width {
+                let idx = (row_off + fx) * 3;
+                fb[idx] = 56;
+                fb[idx + 1] = 189;
+                fb[idx + 2] = 248;
+                fx += 1;
+            }
+            fy += 1;
+        }
     }
 
     let hash = world.checksum();
@@ -1563,17 +1579,24 @@ fn cmd_render(args: &[String]) {
         let avg_step_us = (step_ns_total / step_count / 1000) as u64;
 
         if is_act1 {
-            // Zoomed 1:1 camera (740x740 centered on x=500, y: 260..1000)
+            let (vx0, vy0, vw, vh) = if mode == "stack" {
+                // Centered 500x500 camera so the entire 20-row pyramid (y: 677..1000)
+                // sits squarely in the middle of the frame, well above the bottom HUD.
+                (250 * SCALE, 590 * SCALE, 500 * SCALE, 500 * SCALE)
+            } else {
+                // Zoomed 1:1 camera for wrecking-ball pyramid scene
+                (130 * SCALE, 260 * SCALE, 740 * SCALE, 740 * SCALE)
+            };
             render_frame(
                 &world,
                 &bg,
                 &mut fb,
                 width,
                 height,
-                130 * SCALE,
-                260 * SCALE,
-                740 * SCALE,
-                740 * SCALE,
+                vx0,
+                vy0,
+                vw,
+                vh,
                 act1_label,
                 avg_step_us,
             );
