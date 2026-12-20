@@ -138,8 +138,8 @@ fn run_bench_world(label: &str, mut world: World, steps: usize) {
     let m_body_steps = ((count as f64) * (steps as f64)) / (elapsed * 1_000_000.0);
     let hash = world.checksum();
     println!(
-        "plumb    | {:<14} | N={:5} | steps={:4} | total={:.3}s | {:7.1} us/step | {:5.2}M body-steps/s | hash={:016x}",
-        label, count, steps, elapsed, us_per_step, m_body_steps, hash
+        "plumb    | {:<14} | N={:5} | steps={:4} | total={:.3}s | {:7.1} us/step | {:5.2}M body-steps/s | contacts={:6} | hash={:016x}",
+        label, count, steps, elapsed, us_per_step, m_body_steps, world.contact_count(), hash
     );
 }
 
@@ -210,15 +210,32 @@ fn cmd_verify_replay(args: &[String]) {
     }
     let hash_c = w2.checksum();
 
-    if hash_a == hash_b && hash_b == hash_c {
+    // 4. Fresh world, snapshot + restore in place at the midpoint, then carry on -> hash_d.
+    //    `snapshot_restore_roundtrip` is proved to leave the persistent state unchanged.
+    let mut w3 = build_mixed_cascade_world(n);
+    s = 0;
+    while s < mid {
+        w3.step();
+        s += 1;
+    }
+    let before = w3.checksum();
+    w3.snapshot_restore_roundtrip();
+    let after = w3.checksum();
+    while s < steps {
+        w3.step();
+        s += 1;
+    }
+    let hash_d = w3.checksum();
+
+    if hash_a == hash_b && hash_b == hash_c && hash_c == hash_d && before == after {
         println!(
-            "PASS: bit-exact rollback & deterministic replay verified (N={}, steps={}, rollback_tick={}, checksum={:016x})",
-            n, steps, mid, hash_a
+            "PASS: rollback and replay checksums match (N={}, steps={}, rollback_tick={}, contacts={}, checksum={:016x})",
+            n, steps, mid, w1.contact_count(), hash_a
         );
     } else {
         eprintln!(
-            "FAIL: rollback/replay mismatch (run_a={:016x}, rollback_b={:016x}, clean_c={:016x})",
-            hash_a, hash_b, hash_c
+            "FAIL: rollback/replay mismatch (run_a={:016x}, rollback_b={:016x}, clean_c={:016x}, roundtrip_d={:016x})",
+            hash_a, hash_b, hash_c, hash_d
         );
         std::process::exit(1);
     }
@@ -295,6 +312,7 @@ fn cmd_stack_test(args: &[String]) {
     println!("  max drift of any box   dx={} dy={} units", fmt_units(max_dx), fmt_units(max_dy));
     println!("  max tilt of any box    {} / 65536 of a turn", max_tilt);
     println!("  max speed at the end   {} units/s", fmt_units(max_speed));
+    println!("  contact points         {}", world.contact_count());
     println!("  checksum               {:016x}", world.checksum());
 
     // Standing: no box moved sideways by more than a quarter of a box, sank by more than a
@@ -1323,6 +1341,7 @@ fn draw_hud(
     tick: u64,
     hash: u64,
     bodies: usize,
+    contacts: usize,
     avg_step_us: u64,
 ) {
     let scale: usize = if width >= 860 { 2 } else { 1 };
@@ -1369,7 +1388,7 @@ fn draw_hud(
     let mut x = pad_x;
     x = draw_text(fb, width, height, x, top_text_y, scale, "PLUMB   ", 240, 250, 255);
     x = draw_text(fb, width, height, x, top_text_y, scale, act_title, 250, 204, 21);
-    let badge_string = format!("BODIES:{}", bodies);
+    let badge_string = format!("BODIES:{}   CONTACTS:{}", bodies, contacts);
     let badge = badge_string.as_str();
     let badge_w = badge.len() * 6 * scale;
     let badge_x = if width > badge_w + pad_x && width - badge_w - pad_x > x + 6 * scale {
@@ -1469,7 +1488,7 @@ fn render_frame(
     }
 
     let hash = world.checksum();
-    draw_hud(fb, width, height, act_title, world.tick, hash, world.bodies.len(), avg_step_us);
+    draw_hud(fb, width, height, act_title, world.tick, hash, world.bodies.len(), world.contact_count(), avg_step_us);
 }
 
 fn cmd_render(args: &[String]) {
